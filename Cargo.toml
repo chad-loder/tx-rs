@@ -70,3 +70,10 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = true
+
+# `cargo binstall tx-rs` fetches the release archive instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/tx-v{ version }-{ target }.tar.gz"
+bin-dir = "tx-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"

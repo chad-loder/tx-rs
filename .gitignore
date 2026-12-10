@@ -2,6 +2,7 @@
 # Personal notes, scratch benchmarks and checkouts; never committed.
 /.local
 /mise.local.toml
+/mise.local.lock
 # Per-task git worktrees for parallel work.
 /.worktrees
 /lcov.info

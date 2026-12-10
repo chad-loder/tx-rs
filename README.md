@@ -58,16 +58,27 @@ enough to run on every question.
 
 ## Install
 
-`tx` builds on macOS and Linux with Rust 1.88 or later
-([rustup](https://rustup.rs) installs it):
+With [Homebrew](https://brew.sh), on macOS or Linux:
 
 ```sh
-cargo install --locked tx-rs
+brew install chad-loder/tap/tx
 ```
 
-The package is `tx-rs`; the command it installs in `~/.cargo/bin` is `tx`. To
-build from a checkout instead, run `cargo install --locked --path .` in it.
-`cargo uninstall tx-rs` removes it.
+Or from [crates.io](https://crates.io/crates/tx-rs), with Rust 1.88 or later.
+The package is `tx-rs`; the command it installs is `tx`.
+
+```sh
+cargo install --locked tx-rs   # compiles from source
+cargo binstall tx-rs           # downloads the release binary
+```
+
+Each [release](https://github.com/chad-loder/tx-rs/releases) carries static
+binaries for macOS and Linux on arm64 and x86_64, built by GitHub Actions with
+signed build provenance. To check a download:
+
+```sh
+gh attestation verify tx-v0.1.1-aarch64-apple-darwin.tar.gz --repo chad-loder/tx-rs
+```
 
 Then tell your agent about it in `~/.claude/CLAUDE.md`, for example:
 

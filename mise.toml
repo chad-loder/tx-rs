@@ -19,6 +19,9 @@ just = "1.59.0"
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
 "aqua:crate-ci/typos" = "1.53.0"
 
+# Release builds embed the dependency list so `cargo audit bin` can scan them.
+"github:rust-secure-code/cargo-auditable" = "0.7.8"
+
 # Workflow hooks: actionlint, zizmor, schema checks.
 prek = "0.6.1"
 actionlint = "1.7.12"
@@ -27,3 +30,6 @@ zizmor = "1.33.1"
 [settings]
 # Fail loudly rather than fall back to whatever is on PATH.
 not_found_auto_install = false
+# mise.lock pins each download's URL and checksum per platform; an install
+# whose bytes differ fails.
+lockfile = true
