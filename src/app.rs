@@ -505,14 +505,6 @@ impl<E: Env> Ctx<'_, E> {
         let mut query = Query::default();
         let mut pre = None;
         if let Some(kind) = kind {
-            if !kind.contains(['*', '?', '[']) && !kinds::listed().any(|(k, _)| k == kind) {
-                writeln!(
-                    err,
-                    "tx: {} is not a listed kind; `tx records` names the kinds in scope",
-                    quote(kind)
-                )
-                .map_err(write_err)?;
-            }
             let includes: Vec<String> = a.pos.get(1).into_iter().cloned().collect();
             query.patterns.includes = includes
                 .iter()
@@ -532,6 +524,18 @@ impl<E: Env> Ctx<'_, E> {
             Mode::Kinds
         };
         let hits = self.run(mode, &query, pre.as_ref(), self.tslen, err)?;
+        if let Some(kind) = kind
+            && hits.is_empty()
+            && !kind.contains(['*', '?', '['])
+            && !kinds::listed().any(|(k, _)| k == kind)
+        {
+            writeln!(
+                err,
+                "tx: no record is of kind {}; `tx records` names the kinds in scope",
+                quote(kind)
+            )
+            .map_err(write_err)?;
+        }
         if mode == Mode::Records {
             let found = !hits.is_empty();
             let mut lines = sorted_rows(hits);

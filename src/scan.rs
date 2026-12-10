@@ -98,6 +98,55 @@ pub fn candidates<'a>(
     }))
 }
 
+/// A record's own time, as Claude Code writes the key. Inside a string the
+/// quotes are escaped, so text that quotes a record never matches.
+const STAMP: &[u8] = br#""timestamp":""#;
+
+/// The latest record time read so far in one transcript: the time a record
+/// without its own takes. A transcript is only appended to, so no record was
+/// written before any time above it.
+#[derive(Debug, Default)]
+pub struct Latest {
+    pos: usize,
+    key: String,
+    ts: String,
+}
+
+impl Latest {
+    /// The latest time in `blob` before offset `at`, empty when there is none.
+    /// Reads on from where the last call stopped, so `at` must not decrease
+    /// across calls on one blob.
+    pub fn before(&mut self, blob: &[u8], at: usize) -> &str {
+        let span = &blob[self.pos.min(at)..at];
+        for i in memchr::memmem::find_iter(span, STAMP) {
+            let rest = &span[i + STAMP.len()..];
+            let Some(end) = memchr(b'"', rest) else {
+                continue;
+            };
+            let Ok(ts) = std::str::from_utf8(&rest[..end]) else {
+                continue;
+            };
+            let key = crate::clock::key(ts);
+            if key > self.key {
+                self.key = key;
+                ts.clone_into(&mut self.ts);
+            }
+        }
+        self.pos = self.pos.max(at);
+        &self.ts
+    }
+
+    /// `own`, a record's time, or when it is empty [`Self::before`] the record
+    /// at offset `at`.
+    pub fn or<'a>(&'a mut self, own: &'a str, blob: &[u8], at: usize) -> &'a str {
+        if own.is_empty() {
+            self.before(blob, at)
+        } else {
+            own
+        }
+    }
+}
+
 /// How far back [`follows_compaction`] walks before it gives up.
 pub const COMPACTION_RUN: usize = 64;
 
@@ -153,6 +202,31 @@ mod tests {
         candidates(blob, pre.as_ref())
             .map(|c| (c.line, String::from_utf8_lossy(c.raw).into_owned(), c.at))
             .collect()
+    }
+
+    #[test]
+    fn latest_is_the_highest_time_above_not_the_nearest() {
+        let blob = concat!(
+            r#"{"type":"user","timestamp":"2026-12-10T07:00:05.000Z"}"#,
+            "\n",
+            r#"{"type":"attachment","timestamp":"2026-12-10T07:00:01.000Z"}"#,
+            "\n",
+            r#"{"type":"mode","text":"{\"timestamp\":\"2026-12-11T00:00:00.000Z\"}"}"#,
+            "\n",
+            r#"{"type":"mode"}"#,
+            "\n",
+        )
+        .as_bytes();
+        let at = |n: usize| {
+            blob.split(|&b| b == b'\n')
+                .take(n)
+                .map(|l| l.len() + 1)
+                .sum()
+        };
+        let mut latest = Latest::default();
+        assert_eq!(latest.before(blob, 0), "");
+        assert_eq!(latest.before(blob, at(2)), "2026-12-10T07:00:05.000Z");
+        assert_eq!(latest.before(blob, at(3)), "2026-12-10T07:00:05.000Z");
     }
 
     #[test]

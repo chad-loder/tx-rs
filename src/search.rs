@@ -20,7 +20,7 @@ use crate::kinds::{self, Classifier};
 use crate::paths::{self, Env, join};
 use crate::pending;
 use crate::render::{Row, cut, field};
-use crate::scan::{Prefilter, candidates, follows_compaction};
+use crate::scan::{Latest, Prefilter, candidates, follows_compaction};
 use crate::verbs::{Query, Verb};
 
 /// `-s` and `--exclude-session`: a substring of a transcript's file name or
@@ -295,6 +295,7 @@ impl Scan<'_> {
         let markers = verb.map(|v| type_markers(v.types()));
         let mut names = Classifier::new();
         let mut hits = Vec::new();
+        let mut latest = Latest::default();
         for c in candidates(&blob, self.pre) {
             if self.lo != 0 && c.line < self.lo {
                 continue;
@@ -333,7 +334,8 @@ impl Scan<'_> {
             if verb.is_some_and(|v| !v.kinds().contains(&name.as_str())) {
                 continue;
             }
-            let ts = rec.get("timestamp").and_then(Value::as_str).unwrap_or("");
+            let own = rec.get("timestamp").and_then(Value::as_str).unwrap_or("");
+            let ts = latest.or(own, &blob, c.at);
             if !(self.since.is_empty() && self.until.is_empty()) {
                 let when = clock::key(ts);
                 if (!self.since.is_empty() && when.as_str() < self.since)

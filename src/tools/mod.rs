@@ -23,6 +23,7 @@ use crate::encode;
 use crate::paths::Env;
 use crate::reads::{Read, reads_of};
 use crate::record::{is_space, result_text, truthy};
+use crate::scan::Latest;
 use crate::shell;
 use crate::verbs::NameFilter;
 
@@ -203,6 +204,7 @@ impl Bounds<'_> {
         };
         let mut by_id: HashMap<String, usize> = HashMap::new();
         let mut usage: HashMap<String, Map<String, Value>> = HashMap::new();
+        let mut latest = Latest::default();
         for (lineno, raw) in (1..).zip(blob.split(|&b| b == b'\n')) {
             if raw.is_empty() || (self.lo != 0 && lineno < self.lo) {
                 continue;
@@ -217,7 +219,7 @@ impl Bounds<'_> {
                 continue;
             };
             let recorded = rec.get("timestamp").and_then(Value::as_str).unwrap_or("");
-            if !in_bounds(&clock::key(recorded), self.since, self.until) {
+            if !self.holds(&mut latest, recorded, &blob, raw) {
                 continue;
             }
             t.records += 1;
@@ -292,6 +294,16 @@ impl Bounds<'_> {
             t.usage = Some(sums);
         }
         t
+    }
+
+    /// Whether line `raw` of `blob`, recorded at `own`, is inside the bounds.
+    fn holds(&self, latest: &mut Latest, own: &str, blob: &[u8], raw: &[u8]) -> bool {
+        let at = raw.as_ptr().addr() - blob.as_ptr().addr();
+        in_bounds(
+            &clock::key(latest.or(own, blob, at)),
+            self.since,
+            self.until,
+        )
     }
 
     /// Every transcript in `files` scanned on `jobs` threads, sorted by path.
