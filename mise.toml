@@ -1,0 +1,29 @@
+# Toolchain for tx.
+#
+# `mise install` provisions every tool below at the pinned version; `mise ls`
+# shows drift. Versions are exact. CI reads this file through jdx/mise-action,
+# so a laptop and a runner build with the same tools.
+#
+# Cargo subcommands come from the `aqua:` backend, which downloads the upstream
+# release binary. The `cargo:` backend compiles from source, which costs
+# minutes on every cold cache.
+
+[tools]
+# Build. Also the toolchain release binaries are built with.
+rust = { version = "1.100.1", components = "clippy,rustfmt,llvm-tools" }
+just = "1.59.0"
+
+# Quality gates run by `just check`.
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
+"aqua:EmbarkStudios/cargo-deny" = "0.22.3"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
+"aqua:crate-ci/typos" = "1.53.0"
+
+# Workflow hooks: actionlint, zizmor, schema checks.
+prek = "0.6.1"
+actionlint = "1.7.12"
+zizmor = "1.33.1"
+
+[settings]
+# Fail loudly rather than fall back to whatever is on PATH.
+not_found_auto_install = false

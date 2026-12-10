@@ -1,0 +1,5 @@
+[default.extend-words]
+# `-ot`, the format flag the help text says tx does not have.
+ot = "ot"
+# "café" with its accent mapped to `-`, as folder names spell it.
+caf = "caf"

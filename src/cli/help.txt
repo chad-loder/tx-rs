@@ -1,0 +1,135 @@
+usage: tx SUBCOMMAND [REGEX | FILE:LINE | [FILE:]LO-HI | PATH... | GLOB...] [options]
+
+Search Claude Code session transcripts.
+
+SELECT what to search
+  heard     what the user told the agent: the user's prose and attached
+            files; --no-attachments leaves the files out
+  said      what the agent said: its text and thinking
+  ran       shell command text: Bash and MCP shell tools
+  called    any tool call, by its input; --tool matches the tool's name
+  when      date histogram
+
+READ what to print
+  span [FILE:]LO-HI   the conversation between two points, in order: the
+                      user, the agents, tool calls and their results. A
+                      compaction shows as one line. `span :` with
+                      --since/--until spans by clock instead
+  cite FILE:LINE ...  each record in full; `-` reads citations from stdin.
+                      FILE is a path, a name under --root, or an id prefix
+  files               the transcripts a search would scan
+  records [KIND [REGEX]]  harness records the verbs and span leave out:
+                      hooks, reminders, compaction summaries, snapshots.
+                      With no KIND, every kind in scope with its count;
+                      KIND may be a glob, as in 'hook_*'
+
+COUNT what the tools did
+  stats [PATH ...]    one record per transcript: calls by tool, errors, wall
+                      time, tokens where usage is recorded, distinct files
+                      read. PATHs are transcripts or roots to compare.
+                      --by tool|file regroups the same calls across them
+  reads [GLOB ...]    every file read, with its line range: Read, MCP reads,
+                      and shell cat/head/tail/sed -n/awk NR/grep/rg on named
+                      files, kept when the path matches a GLOB. Repeat reads
+                      of a file and range within a transcript are counted.
+                      --exclude-path GLOB removes matches
+  errors              tool calls whose result is_error or records a non-zero
+                      exit, with the call's input and the line naming the
+                      error: the first that looks like a failure, else the last
+
+NARROW  Repeat an option to add values. Each --exclude- option removes what
+        it matches, whatever the order.
+  --root DIR      where to look (default: Claude Code's projects dir)
+  --this-session  this conversation
+  --cwd GLOB      conversations started in a matching directory or below it,
+                  e.g. ~/dev/app or '~/dev/*/web'. --exclude-cwd GLOB
+  -s STR          transcripts whose file name or folder contains STR, such as
+                  a session id. --exclude-session STR
+  --subagents     also the agents that conversation dispatched (off by default)
+  --from/--to N   line bounds inside each transcript
+  --since/--until WHEN   time bounds: a local date like 2026-09-17 or
+                  '2026-09-17 04:18', or a duration back from now like 90s,
+                  1h30m, 1.5d or 2w. --until +15m is 15m after --since
+  --tool GLOB     tool name, e.g. Bash, Read, 'mcp__*'. --exclude-tool GLOB
+  --VERB REGEX    another pattern for heard, said, ran or called, ORed with
+                  the first. --exclude-VERB REGEX drops what it matches
+  -w              word boundaries: `mise`, not `compromise`
+  -A/-B/-C N      context around each hit, counted in TURNS not raw records
+
+NOTES
+  REGEXes are ripgrep's (the Rust regex crate) and case-sensitive; (?i) folds
+  case. There is no lookaround and no backreference. As in grep, ^ and $
+  anchor each line; \A and \z anchor the whole text.
+  GLOBs use the usual * ? [abc] {a,b} and ** (across directories), match
+  absolute paths, and accept ~, . and ./. A match on a directory includes
+  what is under it; a trailing / means only what is under it.
+  --root and TX_ROOT: the default is $CLAUDE_CONFIG_DIR/projects, else
+  ~/.claude/projects; TX_ROOT replaces it; --root may repeat.
+  --cwd: subagents go with their conversation.
+  Inside a Claude Code session, searches leave out the calls still awaiting
+  their result, so tx never finds its own command line.
+  --this-session is -s with this conversation's id. -s also matches a project
+  folder: -s=-Users-me-dev-app (use = when STR starts with -).
+  --tool applies to called, ran, span, stats, reads and errors.
+  Durations follow Prometheus: units y w d h m s (a year is 365 days), largest
+  first, each once; a term may have a fraction, as in Go. A bare number is
+  not a duration.
+  Times: dates and times without a zone are local, as in ISO 8601; add Z or
+  +02:00 for another zone. --since starts at what it names; --until runs to
+  the end of what it names, so a date alone is that whole day.
+
+OUTPUT  default: grouped columns `LINE TIME ROLE TEXT`, transcript named
+        once per group, times local. Machine formats give times in UTC
+        (2026-10-01T02:30:00Z), are never capped or truncated except for
+        tool results over 2000 characters, and put their notes on stderr.
+        Such a result keeps its error-looking lines, its head and its tail,
+        numbered as grep -n -C does, with `… lines A-B omitted (SIZE)` at
+        each gap; `tx cite` prints it whole. Fields, in order:
+          heard said                   transcript,line,time,role,text
+          called ran span              transcript,line,time,role,tool,text
+          reads   transcript,line,time,tool,via,start,end,repeat,path
+          errors  transcript,line,time,tool,exit,result_line,error,input
+          stats   transcript,path,first,last,duration_s,records,calls,errors,
+                  input_tokens,output_tokens,cache_read_tokens,
+                  cache_creation_tokens,files_read,tools
+          stats --by tool  tool,calls,errors,transcripts
+          stats --by file  path,reads,repeats,transcripts
+        A transcript is named by its basename, or by enough of its path to
+        tell it apart when basenames repeat. An empty start/end is the whole
+        file or a range the call does not show; a negative start counts from
+        the end.
+  -n N       cap, default 40. Cut from the MIDDLE and marked there. -n 0 = all
+  -T         time to the second        -W N   text width
+  -oj/--json one JSON object per line. A tool call becomes {tool, input},
+             nested, not a JSON string inside a string; stats `tools` is an
+             object of name to count
+  -on/--toon one TOON table (reference encoder): names once, a row each.
+             ~28% fewer tokens than JSON here. Cells quoted only where needed
+  --tsv      one record per line, tab separated
+  (`-ot` is deliberately not a flag: it reads as either toon or tsv)
+
+RECIPES
+  tx heard mise -s 25d17901 -w              did the user say it, in that session
+  tx heard '' --this-session --since '2026-09-17 04:15' --until +7m
+                                            the user's turns in a time window
+  tx records hook_additional_context lean-ctx
+                                            what a hook added to the context
+  tx called --tool 'mcp__*' --since 2h      MCP calls in the last two hours
+  tx said ERROR --tsv | cut -f1,2 | tx cite -
+                                            read every hit in full
+  tx heard deploy --this-session -on        the cheapest form to hand to a model
+  tx ran 'rm -rf' -C 2                      the exchange around each one
+  tx span 120-180 --this-session            each call beside what it returned
+  tx stats runs/*/transcript.jsonl          compare runs side by side
+  tx reads '~/.ssh/**' '**/.env*' --since 1w
+                                            keys and env files read this week
+  tx reads --exclude-path '*.md' --this-session
+                                            code read, not docs
+  tx said netbird --cwd ~/dev/infra         one project and its subdirectories
+  tx errors --tool Bash --since 1d -oj      failed commands since yesterday
+
+OTHER  -j N   parallel workers (default $TX_JOBS, else the performance cores)
+       -h     this help
+
+EXIT  0 found   1 nothing matched   2 error
+env   TX_ROOT (overrides the default --root)  TX_JOBS  TX_WIDTH  TX_LIMIT
