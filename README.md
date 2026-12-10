@@ -73,8 +73,7 @@ cargo binstall tx-rs           # downloads the release binary
 ```
 
 Each [release](https://github.com/chad-loder/tx-rs/releases) carries static
-binaries for Apple silicon Macs and for Linux on arm64 and x86_64 (Intel Macs
-build from source with `cargo install`), made by GitHub Actions with
+binaries for macOS and Linux on arm64 and x86_64, built by GitHub Actions with
 signed build provenance. To check a download:
 
 ```sh
