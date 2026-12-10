@@ -62,11 +62,12 @@ enough to run on every question.
 ([rustup](https://rustup.rs) installs it):
 
 ```sh
-cargo install --locked --git https://github.com/chad-loder/tx-rs
+cargo install --locked tx-rs
 ```
 
-That puts `tx` in `~/.cargo/bin`. To build from a checkout instead, run
-`cargo install --locked --path .` in it. `cargo uninstall tx` removes it.
+The package is `tx-rs`; the command it installs in `~/.cargo/bin` is `tx`. To
+build from a checkout instead, run `cargo install --locked --path .` in it.
+`cargo uninstall tx-rs` removes it.
 
 Then tell your agent about it in `~/.claude/CLAUDE.md`, for example:
 

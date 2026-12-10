@@ -12,14 +12,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aho-corasick"
-version = "1.1.5"
-source = "git+https://github.com/chad-loder/aho-corasick?rev=ca7452bbb6ed5c98b14f443e3378a915f99ffe49#ca7452bbb6ed5c98b14f443e3378a915f99ffe49"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "anstyle"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -375,7 +367,7 @@ version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
 dependencies = [
- "aho-corasick 1.1.5 (registry+https://github.com/rust-lang/crates.io-index)",
+ "aho-corasick",
  "memchr",
  "regex-automata",
  "regex-syntax",
@@ -387,7 +379,7 @@ version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 dependencies = [
- "aho-corasick 1.1.5 (registry+https://github.com/rust-lang/crates.io-index)",
+ "aho-corasick",
  "memchr",
  "regex-syntax",
 ]
@@ -582,10 +574,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
-name = "tx"
+name = "tx-rs"
 version = "0.1.0"
 dependencies = [
- "aho-corasick 1.1.5 (git+https://github.com/chad-loder/aho-corasick?rev=ca7452bbb6ed5c98b14f443e3378a915f99ffe49)",
+ "aho-corasick",
  "assert_cmd",
  "jiff",
  "libc",
