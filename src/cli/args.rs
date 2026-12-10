@@ -34,6 +34,20 @@ pub enum Format {
     Toon,
 }
 
+impl Format {
+    /// The format `-o` and `TX_FORMAT` name: `plain`, `tsv`, `json` or `toon`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "plain" => Some(Self::Plain),
+            "tsv" => Some(Self::Tsv),
+            "json" => Some(Self::Json),
+            "toon" => Some(Self::Toon),
+            _ => None,
+        }
+    }
+}
+
 /// Everything the command line says, before validation across options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
@@ -103,10 +117,12 @@ pub struct Args {
     pub help: bool,
 }
 
-/// Values an option falls back to: `TX_WIDTH`, `TX_JOBS` and `TX_LIMIT`, or
-/// their own defaults.
+/// Values an option falls back to: `TX_WIDTH`, `TX_JOBS`, `TX_LIMIT` and
+/// `TX_FORMAT`, or their own defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct Defaults {
+    /// The format when no format option is given.
+    pub format: Format,
     /// `-W` when not given.
     pub width: i64,
     /// `-j` when not given.
@@ -364,7 +380,7 @@ impl Args {
             word: false,
             time: false,
             limit: defaults.limit,
-            format: Format::Plain,
+            format: defaults.format,
             after: 0,
             before: 0,
             context: None,
@@ -466,14 +482,7 @@ fn apply(a: &mut Args, o: &Opt, value: Option<String>) -> Result<(), String> {
         Dest::Word => a.word = true,
         Dest::Time => a.time = true,
         Dest::Limit => a.limit = int(o, &v)?,
-        Dest::Output => {
-            a.format = match v.as_str() {
-                "tsv" => Format::Tsv,
-                "json" => Format::Json,
-                "toon" => Format::Toon,
-                _ => Format::Plain,
-            }
-        }
+        Dest::Output => a.format = Format::named(&v).unwrap_or(Format::Plain),
         Dest::Tsv => a.format = Format::Tsv,
         Dest::Json => a.format = Format::Json,
         Dest::Toon => a.format = Format::Toon,
@@ -491,6 +500,7 @@ mod tests {
     use super::*;
 
     const D: Defaults = Defaults {
+        format: Format::Plain,
         width: 130,
         jobs: 8,
         limit: 40,
@@ -580,5 +590,18 @@ mod tests {
     #[test]
     fn repeated_format_flag_is_allowed() {
         assert_eq!(args("heard x --tsv --tsv").unwrap().format, Format::Tsv);
+    }
+
+    #[rstest]
+    #[case::default("heard x", Format::Toon)]
+    #[case::flag("heard x --json", Format::Json)]
+    #[case::output("heard x -o plain", Format::Plain)]
+    fn format_default_yields_to_an_explicit_option(#[case] line: &str, #[case] want: Format) {
+        let d = Defaults {
+            format: Format::Toon,
+            ..D
+        };
+        let argv: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(parse(&argv, d).unwrap().format, want);
     }
 }

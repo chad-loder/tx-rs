@@ -82,4 +82,4 @@ RECIPES  find one thing
   tx reads '**/.env*' --since 1w            env files read this week
 
 EXIT  0 found   1 nothing matched   2 error
-env   TX_ROOT  TX_JOBS  TX_WIDTH  TX_LIMIT
+env   TX_ROOT  TX_JOBS  TX_WIDTH  TX_LIMIT  TX_FORMAT=plain|tsv|json|toon

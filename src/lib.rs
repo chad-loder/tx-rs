@@ -53,7 +53,20 @@ where
         let _ = writeln!(std::io::stderr(), "tx: {msg}");
         ExitCode::from(2)
     };
+    let format = match env.var("TX_FORMAT").filter(|s| !s.is_empty()) {
+        None => cli::args::Format::Plain,
+        Some(name) => match cli::args::Format::named(&name) {
+            Some(f) => f,
+            None => {
+                return fail(&format!(
+                    "TX_FORMAT {}: not one of plain, tsv, json, toon",
+                    encode::quote(&name)
+                ));
+            }
+        },
+    };
     let defaults = cli::args::Defaults {
+        format,
         width: env_int(&env, "TX_WIDTH", 130),
         jobs: env_int(&env, "TX_JOBS", 0),
         limit: env_int(&env, "TX_LIMIT", 40),

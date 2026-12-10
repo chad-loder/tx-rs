@@ -185,6 +185,7 @@ or pipe one search into another.
 |---|---|
 | `TX_ROOT` | default `--root` |
 | `TX_LIMIT` | default `-n` |
+| `TX_FORMAT` | default format: `plain`, `tsv`, `json` or `toon`; a format option wins |
 | `TX_WIDTH` | default `-W` |
 | `TX_JOBS` | scan threads; default the performance cores |
 
