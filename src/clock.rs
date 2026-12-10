@@ -41,7 +41,9 @@ pub fn utc(ts: &str) -> Option<Timestamp> {
         return Some(t);
     }
     let dt = ts.parse::<DateTime>().ok()?;
-    dt.to_zoned(TimeZone::UTC).ok().map(|z| z.timestamp())
+    dt.to_zoned_datetime(TimeZone::UTC)
+        .ok()
+        .map(|z| z.timestamp())
 }
 
 /// Record time `ts` as output prints it: in zone `local`, to the day at
@@ -54,7 +56,7 @@ pub fn show(ts: &str, tslen: usize, machine: bool, local: &TimeZone) -> String {
         return String::new();
     };
     if machine {
-        let dt = t.to_zoned(TimeZone::UTC).datetime();
+        let dt = t.to_zoned_datetime(TimeZone::UTC).datetime();
         return format!(
             "{}.{:03}Z",
             dt.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -62,7 +64,7 @@ pub fn show(ts: &str, tslen: usize, machine: bool, local: &TimeZone) -> String {
         );
     }
     let mut out = t
-        .to_zoned(local.clone())
+        .to_zoned_datetime(local.clone())
         .strftime("%Y-%m-%d %H:%M:%S")
         .to_string();
     out.truncate(tslen.min(out.len()));
@@ -72,7 +74,7 @@ pub fn show(ts: &str, tslen: usize, machine: bool, local: &TimeZone) -> String {
 /// An instant as a key: `2026-10-14 05:48:57.462000`, UTC to the microsecond.
 #[must_use]
 pub fn key_of(t: Timestamp) -> String {
-    let dt = t.to_zoned(TimeZone::UTC).datetime();
+    let dt = t.to_zoned_datetime(TimeZone::UTC).datetime();
     format!(
         "{}.{:06}",
         dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -158,7 +160,7 @@ pub fn bound(text: &str, end: bool, local: &TimeZone) -> Result<String> {
         None => local.clone(),
     };
     let t = dt
-        .to_zoned(zone)
+        .to_zoned_datetime(zone)
         .map_err(|_| fail("date value out of range"))?
         .timestamp();
     Ok(key_of(t))

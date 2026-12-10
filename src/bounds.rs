@@ -176,7 +176,7 @@ pub fn resolve(
                     ))
                 })?;
             let start = DateTime::strptime("%Y-%m-%d %H:%M:%S.%f", &lo)
-                .and_then(|dt| dt.to_zoned(TimeZone::UTC))
+                .and_then(|dt| dt.to_zoned_datetime(TimeZone::UTC))
                 .map_err(|e| Error::usage(format!("--since {}: {e}", quote(&lo))))?;
             clock::key_of(forward(start.timestamp(), secs))
         }

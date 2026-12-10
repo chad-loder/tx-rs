@@ -1,0 +1,4 @@
+[registry]
+# Resolution ignores crate versions published in the last week, so a
+# compromised release has time to be found and yanked before it lands here.
+global-min-publish-age = "7 days"
