@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 aho-corasick = "1.1"
-jiff = "0.2"
+jiff = "1.1"
 mimalloc = { version = "0.1", default-features = false }
 memchr = "2.7"
 regex = "1.12"
