@@ -5,46 +5,29 @@
 ```sh
 mise install   # pinned rust, just, nextest, deny, llvm-cov, typos
 just setup     # crate downloads
+just install   # build and install `tx` from this checkout
 ```
 
-`just check` runs every gate CI runs.
+Without mise, a Rust toolchain at the `rust-version` in `Cargo.toml` builds
+and installs it with `cargo install --path . --locked`.
 
 ## Compatibility
 
-Output bytes, exit status and error text are interfaces: scripts and agents
-match on them. A change to any of them is a breaking change, made on purpose
-and covered by a test.
-
-Patterns use the `regex` crate's syntax. A pattern that needs lookaround needs
-a rewrite without it, not another engine.
+Output, exit status and error text are interfaces: scripts and agents match on
+them. Change them on purpose, with a test.
 
 ## Code
 
-- Every module starts with a `//!` doc: what it owns, and which corpus trap, if
-  any, it handles. Every public item has a `///` doc. A module over about 400
-  lines splits into a directory.
-- Tests live in a `#[cfg(test)] mod tests` at the bottom of the file, with
-  `rstest` `#[case]` tables for parametrized cases.
-- Errors are values. A user-facing error message names the bad input and how
-  to fix it. No `unwrap` or `expect` outside tests; no `panic!` on any argument
-  or transcript content.
-- No global mutable state. Pass configuration in.
-- Prefer borrowing (`&str`, `&[u8]`) over owning in hot paths. Allocate where
-  it makes the code clearer and a profile shows no cost.
+- Errors are values. A user-facing error names the bad input and how to fix
+  it. No `unwrap`, `expect` or `panic!` on any argument or transcript content.
 - `clippy::pedantic` is on. An `#[allow]` needs a `reason`.
+- Tests live in a `#[cfg(test)] mod tests` at the bottom of the file.
+- Comment where a reader would otherwise misread the code, not to narrate it.
 
-## Comments and prose
-
-- Write a comment only where a competent reader would misread the code or
-  "fix" it back. State what the code does now, in the present tense.
-- No history of the code, no narration of the choices behind it, no
-  pointers to trackers or plans, no first person.
-- American spelling.
-
-## Before you commit
+## Before you open a pull request
 
 ```sh
-just lint test
+just check
 ```
 
-Commit messages are one line, `type(scope): what changed`, imperative.
+CI runs the same command on Linux and macOS.
