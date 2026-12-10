@@ -229,9 +229,9 @@ pub struct Scan<'a> {
     pub pre: Option<&'a Prefilter>,
     /// Characters of text kept per row.
     pub width: usize,
-    /// `--from`, 0 when unset.
+    /// `--from-line`, 0 when unset.
     pub lo: u64,
-    /// `--to`, 0 when unset.
+    /// `--to-line`, 0 when unset.
     pub hi: u64,
     /// Characters of time shown.
     pub tslen: usize,

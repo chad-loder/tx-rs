@@ -11,125 +11,75 @@ SELECT what to search
   when      date histogram
 
 READ what to print
-  span [FILE:]LO-HI   the conversation between two points, in order: the
-                      user, the agents, tool calls and their results. A
-                      compaction shows as one line. `span :` with
-                      --since/--until spans by clock instead
+  span [FILE:]LO-HI   the conversation between two points, in order: prompts,
+                      replies, tool calls and their results. `span :` with
+                      --since/--until spans by clock
   cite FILE:LINE ...  each record in full; `-` reads citations from stdin.
-                      FILE is a path, a name under --root, or an id prefix
+                      FILE is a path, a name, or a session id prefix
   files               the transcripts a search would scan
-  records [KIND [REGEX]]  harness records the verbs and span leave out:
-                      hooks, reminders, compaction summaries, snapshots.
-                      With no KIND, every kind in scope with its count;
-                      KIND may be a glob, as in 'hook_*'
+  records [KIND [REGEX]]  what the verbs leave out: hooks, reminders,
+                      compaction summaries and the like. No KIND lists the
+                      kinds with counts; KIND may be a glob, e.g. 'hook_*'
 
 COUNT what the tools did
-  stats [PATH ...]    one record per transcript: calls by tool, errors, wall
-                      time, tokens where usage is recorded, distinct files
-                      read. PATHs are transcripts or roots to compare.
-                      --by tool|file regroups the same calls across them
-  reads [GLOB ...]    every file read, with its line range: Read, MCP reads,
-                      and shell cat/head/tail/sed -n/awk NR/grep/rg on named
-                      files, kept when the path matches a GLOB. Repeat reads
-                      of a file and range within a transcript are counted.
-                      --exclude-path GLOB removes matches
-  errors              tool calls whose result is_error or records a non-zero
-                      exit, with the call's input and the line naming the
-                      error: the first that looks like a failure, else the last
+  stats [PATH ...]    per transcript: calls by tool, errors, time, tokens,
+                      files read. --by tool|file groups across transcripts
+  reads [GLOB ...]    files read, with line ranges, by Read, MCP reads or
+                      shell cat/head/sed/grep. --exclude-path GLOB
+  errors              failed tool calls: input and the line naming the error
 
-NARROW  Repeat an option to add values. Each --exclude- option removes what
-        it matches, whatever the order.
-  --root DIR      where to look (default: Claude Code's projects dir)
-  --this-session  this conversation
-  --cwd GLOB      conversations started in a matching directory or below it,
-                  e.g. ~/dev/app or '~/dev/*/web'. --exclude-cwd GLOB
-  -s STR          transcripts whose file name or folder contains STR, such as
-                  a session id. --exclude-session STR
-  --subagents     also the agents that conversation dispatched (off by default)
-  --from/--to N   line bounds inside each transcript
-  --since/--until WHEN   time bounds: a local date like 2026-09-17 or
-                  '2026-09-17 04:18', or a duration back from now like 90s,
-                  1h30m, 1.5d or 2w. --until +15m is 15m after --since
-  --tool GLOB     tool name, e.g. Bash, Read, 'mcp__*'. --exclude-tool GLOB
-  --VERB REGEX    another pattern for heard, said, ran or called, ORed with
-                  the first. --exclude-VERB REGEX drops what it matches
-  -w              word boundaries: `mise`, not `compromise`
-  -A/-B/-C N      context around each hit, counted in TURNS not raw records
+NARROW  Options repeat to add values; each --exclude-X removes what it matches.
+  --this-session  this conversation    -s STR  session id or folder contains STR
+  --subagents     also the agents a conversation dispatched
+  --cwd GLOB      conversations started in or below a directory, e.g. ~/dev/app
+  --since/--until WHEN   2026-09-17, '2026-09-17 04:18' (local), or a duration
+                  back from now: 90s, 1h30m, 2d. --until +15m is relative to --since
+  --tool GLOB     tool name, e.g. Bash, 'mcp__*'
+  --VERB REGEX    another pattern for heard/said/ran/called, ORed with the first
+  -w              whole words         -A/-B/-C N   context, in turns
+  --root DIR      default ~/.claude/projects
+  --from-line/--to-line N   transcript line bounds; dates go to --since/--until
 
 NOTES
-  REGEXes are ripgrep's (the Rust regex crate) and case-sensitive; (?i) folds
-  case. There is no lookaround and no backreference. As in grep, ^ and $
-  anchor each line; \A and \z anchor the whole text.
-  GLOBs use the usual * ? [abc] {a,b} and ** (across directories), match
-  absolute paths, and accept ~, . and ./. A match on a directory includes
-  what is under it; a trailing / means only what is under it.
-  --root and TX_ROOT: the default is $CLAUDE_CONFIG_DIR/projects, else
-  ~/.claude/projects; TX_ROOT replaces it; --root may repeat.
-  --cwd: subagents go with their conversation.
-  Inside a Claude Code session, searches leave out the calls still awaiting
-  their result, so tx never finds its own command line.
-  --this-session is -s with this conversation's id. -s also matches a project
-  folder: -s=-Users-me-dev-app (use = when STR starts with -).
-  --tool applies to called, ran, span, stats, reads and errors.
-  Durations follow Prometheus: units y w d h m s (a year is 365 days), largest
-  first, each once; a term may have a fraction, as in Go. A bare number is
-  not a duration.
-  Times: dates and times without a zone are local, as in ISO 8601; add Z or
-  +02:00 for another zone. --since starts at what it names; --until runs to
-  the end of what it names, so a date alone is that whole day.
+  REGEXes are ripgrep's and case-sensitive; start with (?i) to fold case.
+  No lookaround or backreferences. ^ and $ anchor each line. '' matches all.
+  The verbs skip harness noise (reminders, interruptions, re-reads after
+  compaction); `tx records` reaches it. Inside a session, tx skips its own
+  pending call.
 
-OUTPUT  default: grouped columns `LINE TIME ROLE TEXT`, transcript named
-        once per group, times local. Machine formats give times in UTC
-        (2026-10-01T02:30:00Z), are never capped or truncated except for
-        tool results over 2000 characters, and put their notes on stderr.
-        Such a result keeps its error-looking lines, its head and its tail,
-        numbered as grep -n -C does, with `… lines A-B omitted (SIZE)` at
-        each gap; `tx cite` prints it whole. Fields, in order:
-          heard said                   transcript,line,time,role,text
-          called ran span              transcript,line,time,role,tool,text
-          reads   transcript,line,time,tool,via,start,end,repeat,path
-          errors  transcript,line,time,tool,exit,result_line,error,input
-          stats   transcript,path,first,last,duration_s,records,calls,errors,
-                  input_tokens,output_tokens,cache_read_tokens,
-                  cache_creation_tokens,files_read,tools
-          stats --by tool  tool,calls,errors,transcripts
-          stats --by file  path,reads,repeats,transcripts
-        A transcript is named by its basename, or by enough of its path to
-        tell it apart when basenames repeat. An empty start/end is the whole
-        file or a range the call does not show; a negative start counts from
-        the end.
-  -n N       cap, default 40. Cut from the MIDDLE and marked there. -n 0 = all
-  -T         time to the second        -W N   text width
-  -oj/--json one JSON object per line. A tool call becomes {tool, input},
-             nested, not a JSON string inside a string; stats `tools` is an
-             object of name to count
-  -on/--toon one TOON table (reference encoder): names once, a row each.
-             ~28% fewer tokens than JSON here. Cells quoted only where needed
-  --tsv      one record per line, tab separated
-  (`-ot` is deliberately not a flag: it reads as either toon or tsv)
+OUTPUT  default: columns `LINE TIME ROLE TEXT`, grouped by transcript.
+  -on/--toon one table, cheapest for a model    -oj/--json one object per line
+  --tsv      tab separated, transcript and line first
+        Machine formats are uncapped, in UTC, and keep newlines. A tool result
+        over 2000 characters keeps its error lines, head and tail, numbered
+        like grep -n, with `… lines A-B omitted`; `tx cite` prints it whole.
+  -n N       row cap, default 40, cut from the middle; -n 0 for all
+  -T         seconds in times          -W N   text width
 
-RECIPES
+RECIPES  reorient: what was this directory's recent work?
+  tx files --cwd . --since 1w               sessions started here this week
+  tx heard '' --cwd . --since 1d -n 30      the user's asks; the cap keeps the
+                                            first and the latest
+  tx said '' --cwd . --since 1d -n 20       the agent's replies, same shape
+  tx said '(?i)todo|still open|next step|not yet' --cwd . --since 2d
+                                            what was left open
+  tx ran '(^|&& )git .*commit' --cwd . --since 3d
+                                            what got committed
+  tx stats --by file --cwd . --since 1d     the files worked on, most read first
+
+RECIPES  find one thing
   tx heard mise -s 25d17901 -w              did the user say it, in that session
+  tx said '(?i)decided' --this-session -on  what the agent concluded
   tx heard '' --this-session --since '2026-09-17 04:15' --until +7m
                                             the user's turns in a time window
-  tx records hook_additional_context lean-ctx
-                                            what a hook added to the context
-  tx called --tool 'mcp__*' --since 2h      MCP calls in the last two hours
   tx said ERROR --tsv | cut -f1,2 | tx cite -
                                             read every hit in full
-  tx heard deploy --this-session -on        the cheapest form to hand to a model
-  tx ran 'rm -rf' -C 2                      the exchange around each one
   tx span 120-180 --this-session            each call beside what it returned
-  tx stats runs/*/transcript.jsonl          compare runs side by side
-  tx reads '~/.ssh/**' '**/.env*' --since 1w
-                                            keys and env files read this week
-  tx reads --exclude-path '*.md' --this-session
-                                            code read, not docs
-  tx said netbird --cwd ~/dev/infra         one project and its subdirectories
-  tx errors --tool Bash --since 1d -oj      failed commands since yesterday
-
-OTHER  -j N   parallel workers (default $TX_JOBS, else the performance cores)
-       -h     this help
+  tx ran 'rm -rf' -C 2                      the exchange around each one
+  tx records hook_additional_context lean-ctx
+                                            what a hook added to the context
+  tx errors --tool Bash --since 1d          failed commands since yesterday
+  tx reads '**/.env*' --since 1w            env files read this week
 
 EXIT  0 found   1 nothing matched   2 error
-env   TX_ROOT (overrides the default --root)  TX_JOBS  TX_WIDTH  TX_LIMIT
+env   TX_ROOT  TX_JOBS  TX_WIDTH  TX_LIMIT

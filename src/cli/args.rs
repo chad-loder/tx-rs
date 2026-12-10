@@ -75,9 +75,9 @@ pub struct Args {
     pub since: Option<String>,
     /// `--until`.
     pub until: Option<String>,
-    /// `--from`.
+    /// `--from-line`.
     pub lo: i64,
-    /// `--to`.
+    /// `--to-line`.
     pub hi: i64,
     /// `--VERB` patterns, indexed as [`VERBS`].
     pub more: [Vec<String>; 4],
@@ -187,8 +187,8 @@ static OPTIONS: &[Opt] = &[
     opt(&["--subagents"], Takes::Flag, Dest::Subagents),
     opt(&["--since"], Takes::Str, Dest::Since),
     opt(&["--until"], Takes::Str, Dest::Until),
-    opt(&["--from"], Takes::Int, Dest::Lo),
-    opt(&["--to"], Takes::Int, Dest::Hi),
+    opt(&["--from-line"], Takes::Int, Dest::Lo),
+    opt(&["--to-line"], Takes::Int, Dest::Hi),
     opt(&["--heard"], Takes::Str, Dest::More(0)),
     opt(&["--exclude-heard"], Takes::Str, Dest::Fewer(0)),
     opt(&["--said"], Takes::Str, Dest::More(1)),

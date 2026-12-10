@@ -88,10 +88,10 @@ pub fn main<E: Env>(
         return usage("--since is after --until");
     }
     if a.lo < 0 || a.hi < 0 {
-        return usage("--from/--to take a non-negative line number");
+        return usage("--from-line/--to-line take a non-negative line number");
     }
     if a.lo != 0 && a.hi != 0 && a.lo > a.hi {
-        return usage("--from is past --to");
+        return usage("--from-line is past --to-line");
     }
     let machine = a.format != Format::Plain;
     let width = if machine {
@@ -355,7 +355,7 @@ impl<E: Env> Ctx<'_, E> {
         }
         let hits = self.run(Mode::Verb(verb), &query, pre.as_ref(), self.tslen, err)?;
         let mut lines = render::dedupe_echo(sorted_rows(hits), ECHO_WINDOW);
-        let mut refine = String::from("--this-session or -s <id>, --from/--to");
+        let mut refine = String::from("--this-session or -s <id>, --from-line/--to-line");
         if !a.word {
             refine.push_str(", -w");
         }

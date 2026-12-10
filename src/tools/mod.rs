@@ -115,9 +115,9 @@ pub struct Bounds<'a> {
     pub since: &'a str,
     /// `--until` as a clock key, "" when unset.
     pub until: &'a str,
-    /// `--from`, 0 when unset.
+    /// `--from-line`, 0 when unset.
     pub lo: u64,
-    /// `--to`, 0 when unset.
+    /// `--to-line`, 0 when unset.
     pub hi: u64,
     /// Calls kept by tool name; `None` keeps all.
     pub keep: Option<&'a NameFilter>,
