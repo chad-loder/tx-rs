@@ -7,11 +7,16 @@ on:
 permissions: {}
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/release.yml
+
 jobs:
+  # Tests and packages with no token beyond contents: read and no Actions cache.
   build:
+    name: Build crate
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -19,11 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Require the tagged commit to be on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          cache: false # a release never restores what a pull request could have written
-      - name: Tag matches the manifest version
+          cache: false
+      - name: Require the tag to match the manifest version
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -39,7 +47,8 @@ jobs:
 
   # Holds the signing token but runs only GitHub's attest action on the built file.
   attest:
-    needs: build
+    name: Attest build provenance
+    needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -56,9 +65,10 @@ jobs:
 
   # The only job crates.io trusts: the crates-io environment needs a reviewer and a v* tag.
   publish:
+    name: Publish to crates.io
     needs: [build, attest]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     environment:
       name: crates-io
       url: https://crates.io/crates/tx-rs
@@ -66,46 +76,85 @@ jobs:
       contents: read
       id-token: write # crates.io trusted publishing
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        with:
-          cache: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: crate
           path: dist
-      # `cargo publish` packages again; the upload must be the attested bytes.
-      - name: Package matches the attested crate
+      - name: Verify the build attestation came from this workflow and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ github.ref }}
+        run: |
+          for f in dist/*.crate; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$SOURCE_REF" --deny-self-hosted-runners
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          working_directory: src
+      # `cargo publish` packages the source again, so the upload must match
+      # the attested bytes. Packaging with --no-verify runs no build scripts.
+      - name: Require the upload to be the attested crate
+        working-directory: src
         run: |
           cargo package --locked --no-verify
-          cmp dist/*.crate target/package/"$(basename dist/*.crate)"
+          for f in ../dist/*.crate; do cmp "$f" "target/package/$(basename "$f")"; done
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-      - run: cargo publish --locked --no-verify
+      - working-directory: src
+        run: cargo publish --locked --no-verify
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
-  # Checks the file crates.io serves against this run's attestation.
-  verify:
-    needs: publish
+  # Checks the file crates.io serves against the attestation, then attaches it
+  # to an immutable GitHub Release.
+  release-assets:
+    name: Attach assets to GitHub Release
+    needs: [build, attest, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      attestations: read
+      contents: write # create the GitHub Release and upload its assets
     steps:
-      - name: Download from crates.io and verify provenance
+      - name: Download from crates.io
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+          file="tx-rs-${TAG#v}.crate"
+          for _ in 1 2 3 4 5 6; do
+            curl -fsSL -o "dist/$file" "https://static.crates.io/crates/tx-rs/$file" && break
+            sleep 20
+          done
+          test -s "dist/$file"
+      - name: Verify it against the build attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ github.ref }}
+        run: |
+          for f in dist/*.crate; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$SOURCE_REF" --deny-self-hosted-runners
+          done
+      - name: Generate checksums
+        run: cd dist && sha256sum ./* > SHA256SUMS
+      - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          file="tx-rs-${TAG#v}.crate"
-          for _ in 1 2 3 4 5 6; do
-            curl -fsSL -o "$file" "https://static.crates.io/crates/tx-rs/$file" && break
-            sleep 20
-          done
-          gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-            --source-ref "$GITHUB_REF"
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft
+      - name: Upload assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY"
+      - name: Publish release (locks immutability)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
