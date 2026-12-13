@@ -65,26 +65,41 @@ RECIPES  reorient: what was this directory's recent work?
   tx files --cwd . --since 1w               sessions started here this week
   tx heard '' --cwd . --since 1d -n 30      the user's asks; the cap keeps the
                                             first and the latest
-  tx said '' --cwd . --since 1d -n 20       the agent's replies, same shape
   tx said '(?i)todo|still open|next step|not yet' --cwd . --since 2d
                                             what was left open
-  tx ran '(^|&& )git .*commit' --cwd . --since 3d
-                                            what got committed
   tx stats --by file --cwd . --since 1d     the files worked on, most read first
 
-RECIPES  find one thing
-  tx heard mise -s 25d17901 -w              did the user say it, in that session
-  tx said '(?i)decided' --this-session -on  what the agent concluded
-  tx heard '' --this-session --since '2026-09-17 04:15' --until +7m
-                                            the user's turns in a time window
-  tx said ERROR --tsv | cut -f1,2 | tx cite -
+RECIPES  recall: how was it done before, in any session?
+  tx ran '(ssh|scp|rsync) .*staging' -on | tail -5
+                                            the commands last used on a host
+  tx ran pytest --this-session -on | tail -3
+                                            how it was run earlier, e.g. before
+                                            a compaction
+  tx said '(?i)signing key|ssh-add' -on | tail -5
+                                            what was concluded about a topic
+  tx heard '(?i)prune|clean ?up' --since 2w what the user said about it
+  tx heard '' -s 25d17901 -n 0              every prompt of one session
+  tx when caddy                             the days it came up
+
+RECIPES  read around a hit
+  tx cite 25d17901:4120                     one record whole; a session id
+                                            prefix names the transcript
+  tx said '(?i)root cause' --since 1d --tsv | cut -f1,2 | tx cite -
                                             read every hit in full
   tx span 120-180 --this-session            each call beside what it returned
+  tx span : --this-session --since '2026-09-17 04:15' --until +7m
+                                            the same, by the clock
   tx ran 'rm -rf' -C 2                      the exchange around each one
+
+RECIPES  what the tools did
+  tx errors --since 1h                      what just failed
+  tx errors --tool Bash --subagents --since 1d
+                                            failed commands, agents' included
+  tx called '(?i)handover' --tool Write --since 3h
+                                            files written, by what went in them
+  tx reads '**/.env*' --since 1w            env files read this week
   tx records hook_additional_context lean-ctx
                                             what a hook added to the context
-  tx errors --tool Bash --since 1d          failed commands since yesterday
-  tx reads '**/.env*' --since 1w            env files read this week
 
 EXIT  0 found   1 nothing matched   2 error
 env   TX_ROOT  TX_JOBS  TX_WIDTH  TX_LIMIT  TX_FORMAT=plain|tsv|json|toon

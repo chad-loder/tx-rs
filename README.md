@@ -1,60 +1,15 @@
 # tx
 
-Search Claude Code, Antigravity and Codex session transcripts.
+Search what you and your coding agents said and did, across every past
+session. **Nothing to set up or keep current:** `tx` reads the transcripts
+Claude Code, Antigravity and Codex already write.
 
 ```sh
 tx heard caddy                  # what I asked for
-tx said '(?i)decided' -on       # what the agent concluded
+tx said '(?i)decided'           # what the agent concluded
 tx ran 'git push' --since 2d    # commands it ran
-tx cite 25d17901.jsonl:4120     # one record, in full
+tx cite 25d17901:4120           # one record, in full
 ```
-
-## Why
-
-For a while I tried to give coding agents a memory. I wrote project memory
-files by hand, then had the agent write them, then moved on to knowledge graphs
-and embedding retrieval over notes. All of them depended on someone deciding
-ahead of time what would matter later and keeping it up to date, and in
-practice nobody did, so the agent ended up trusting a summary that had drifted
-from what actually happened and still asked me questions I had answered the
-week before.
-
-What worked better, in the spirit of [the bitter
-lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html), was
-searching the transcripts Claude Code already writes to `~/.claude/projects`,
-so `tx` makes searching past work natural and efficient for an agent without
-blowing up its token count.
-
-The verbs are named for who did what. `heard` searches what the user typed,
-`said` what the agent wrote back, `ran` the shell commands it ran and `called`
-any tool call at all, and `cite` prints one record in full so an agent can
-read the hit it found. `span` replays a stretch of conversation in order, and
-`stats`, `reads` and `errors` count what the tools did.
-
-I designed `tx` to feel familiar to a model that has spent its training on
-grep and ripgrep, so the regexes, `-w`, `-C 2`, `-n` and `FILE:LINE` citations
-all behave the way it expects. The verb names came out of an ablation harness
-that gave agents a task and nothing but `tx --help`, and I kept renaming and
-reshaping them until every agent I tried used them correctly on the first
-attempt.
-
-Most of the work is in parsing the JSONL correctly and presenting it
-consistently. Ripgrep over the raw files returns whole multi-kilobyte records
-per hit, can't anchor `^` inside JSON-escaped text, and mostly matches what the
-harness re-injects (`CLAUDE.md`, reminders, compaction summaries) rather than
-anything the user typed. `tx` decodes each record into a short row of line,
-time, role and text, keeps only what the verb asked about, and cites
-`FILE:LINE` for the full record. A few lines in `CLAUDE.md` are enough for an
-agent to start using it, and it has done more for me than any of the memory
-systems did.
-
-The help text and error messages are written for the same reader and kept
-short, since every line costs tokens. Misuse is rare, and when it happens the
-error names the bad input and says what would work instead, so the agent gets
-back on track in one more call.
-
-It scans 7 GB of transcripts in about half a second on a laptop, which is fast
-enough to run on every question.
 
 ## Install
 
@@ -72,192 +27,101 @@ cargo install --locked tx-rs   # compiles from source
 cargo binstall tx-rs           # downloads the release binary
 ```
 
-Each [release](https://github.com/chad-loder/tx-rs/releases) carries static
-binaries for macOS and Linux on arm64 and x86_64, built by GitHub Actions with
-signed build provenance. To check a download:
-
-```sh
-gh attestation verify tx-v0.1.1-aarch64-apple-darwin.tar.gz --repo chad-loder/tx-rs
-```
-
-Then tell your agent about it in `~/.claude/CLAUDE.md`, for example:
+Then tell your agent about it in its instructions file (`~/.claude/CLAUDE.md`,
+`AGENTS.md` and the like):
 
 ```markdown
 ## Past decisions
 
 Run `tx` before re-deriving a decision, guessing why something is the way it
-is, or asking me to repeat myself. `tx` searches every Claude Code transcript
-on this machine.
-
-- `tx heard <regex>` — find what I asked for.
-- `tx said <regex>` — find what you concluded.
-- `tx ran <regex>` — find commands run.
-- `tx cite <file>:<line>` — read one record in full.
-- Narrow with `--this-session`, `-s <id>`, `--cwd <dir>`, `--since`/`--until`
-  (dates or durations like `2d`). Add `-on` for the cheapest output.
-- Regexes are ripgrep syntax and case-sensitive; start one with `(?i)` to fold
-  case. No lookaround or backreferences: use `--exclude-<verb>` or a second
-  search.
-- Cite what you find as `<transcript>:<line>`. Don't paraphrase from memory.
+is, or asking me to repeat myself. It searches every agent transcript on this
+machine: `tx heard` (what I asked), `said` (what you concluded), `ran`
+(commands run) and `cite <file>:<line>` (one record in full); `tx -h` for the
+rest. Cite what you find as `<transcript>:<line>`; don't paraphrase from memory.
 ```
 
-A shorter one should work as well, since `tx -h` covers the rest:
+## What it does
 
-```markdown
-Run `tx` before re-deriving a decision or asking me to repeat myself. `tx`
-searches every Claude Code transcript on this machine: `tx heard`, `said`,
-`ran` and `cite`; `tx -h` for the rest. Cite hits as `<transcript>:<line>`.
-```
+- **Verbs named for who did what.** `heard` searches what the user typed,
+  `said` what the agent wrote, `ran` the shell commands, `called` any tool
+  call. An agent given only `tx --help` uses them correctly on the first try.
+- **Hits are short rows, with a citation.** Each is a line number, time, role
+  and text; `tx cite FILE:LINE` prints the whole record when one is worth
+  reading.
+- **Only the conversation is searched.** Reminders, hook output, compaction
+  summaries and files the harness re-reads are left out, so a hit is something
+  a person or the agent actually wrote. `tx records` reaches the rest.
+- **It works like grep.** ripgrep's regex syntax, `-w`, `-C 2`, `-n`.
+- **One search covers every agent.** Claude Code, Google Antigravity and
+  OpenAI Codex transcripts read alike; `--harness NAME` keeps to one.
+- **Fast enough to run on every question.** 7 GB of transcripts in about half
+  a second on a laptop.
+- **Read-only and local.** It makes no network requests.
 
-## Usage
-
-```
-tx SUBCOMMAND [REGEX | FILE:LINE | [FILE:]LO-HI | PATH... | GLOB...] [options]
-```
-
-### Search
+## Commands
 
 | | |
 |---|---|
-| `heard REGEX` | what the user typed, and files they attached (`--no-attachments` drops those) |
+| `heard REGEX` | what the user typed, and files they attached |
 | `said REGEX` | the agent's text and thinking |
-| `ran REGEX` | shell commands: each agent's shell (`Bash`, `run_command`, `exec_command`) and MCP shell tools |
-| `called REGEX` | any tool call, by its input; `--tool GLOB` matches the tool name |
-| `when REGEX` | a per-day histogram of `heard` hits |
+| `ran REGEX` | shell commands |
+| `called REGEX` | any tool call, by its input |
+| `when REGEX` | which days it came up |
+| `cite FILE:LINE` | one record in full |
+| `span [FILE:]LO-HI` | a stretch of conversation, in order |
+| `stats`, `reads`, `errors` | what the tools did: calls and tokens, files read, failures |
 
-The verbs skip harness noise: reminders, hook output, interruptions, files
-re-read after compaction. Inside a session, `tx` leaves out its own pending
-call.
-
-### Read
-
-| | |
-|---|---|
-| `cite FILE:LINE ...` | each record in full; `-` reads citations from stdin |
-| `span [FILE:]LO-HI` | everything between two lines, in order: prompts, replies, calls and results |
-| `files` | the transcripts a search would scan |
-| `records [KIND [REGEX]]` | what the verbs leave out; no KIND lists every kind with counts |
-
-`FILE` is a path, a file name, or a session id prefix, as printed in results.
-
-### Count
-
-| | |
-|---|---|
-| `stats [PATH ...]` | per transcript: calls by tool, errors, wall time, tokens, files read; `--by tool\|file` |
-| `reads [GLOB ...]` | files read and their line ranges, by `Read`, `read_file`, MCP reads, or `cat`/`head`/`sed -n`/`grep` |
-| `errors` | failed tool calls, with the input and the line naming the error |
-
-### Narrow
-
-Filter options repeat to add values; each has an `--exclude-` twin.
-
-| | |
-|---|---|
-| `--this-session` | the conversation `tx` runs in |
-| `-s STR` | a session id or folder containing STR |
-| `--subagents` | also the agents a conversation dispatched |
-| `--cwd GLOB` | conversations started in or below a directory |
-| `--since`, `--until WHEN` | `2026-09-17`, `'2026-09-17 04:18'` (local time), or a duration back from now: `90s`, `1h30m`, `2d`; `--until +15m` counts from `--since` |
-| `--tool GLOB` | tool name, e.g. `Bash`, `'mcp__*'`; `Bash` also names the other agents' shells, and `Read` their file readers |
-| `--VERB REGEX` | another pattern for that verb, ORed with the first; `--exclude-VERB` drops matches |
-| `-w` | whole words |
-| `-A`, `-B`, `-C N` | context, counted in turns |
-| `--from-line`, `--to-line N` | line bounds inside each transcript |
-| `--harness NAME` | only this harness's transcripts: `claude`, `antigravity`, `codex`; default every harness |
-| `--root DIR` | where to look instead of each harness's own directories |
-
-### Output
-
-| | |
-|---|---|
-| default | `LINE TIME ROLE TEXT`, grouped under each transcript's name |
-| `-on`, `--toon` | one [TOON](https://github.com/toon-format/toon) table: the cheapest form for a model |
-| `-oj`, `--json` | one object per line; tool calls come back as objects |
-| `--tsv` | tab-separated, transcript and line first |
-| `-n N` | row cap, default 40, cut from the middle so the first and latest hits stay; `-n 0` for all |
-| `-T` | times to the second |
-| `-W N` | text width |
-
-Machine formats are uncapped, in UTC, and keep newlines. A tool result over
-2000 characters keeps its error lines, head and tail, with the omitted range
-marked; `tx cite` prints it whole.
-
-### Patterns
-
-Patterns use ripgrep's regex syntax and are case-sensitive; start one with
-`(?i)` to fold case. `^` and `$` anchor each line, and `''` matches
-everything. There is no lookaround or backreference: use `--exclude-VERB`,
-or pipe one search into another.
-
-### Exit status and environment
-
-`0` found, `1` nothing matched, `2` error.
-
-| | |
-|---|---|
-| `TX_ROOT` | default `--root` |
-| `TX_LIMIT` | default `-n` |
-| `TX_FORMAT` | default format: `plain`, `tsv`, `json` or `toon`; a format option wins |
-| `TX_WIDTH` | default `-W` |
-| `TX_JOBS` | scan threads; default the performance cores |
-
-### Harnesses
-
-`tx` searches every harness's transcripts at once: Claude Code's under
-`~/.claude/projects`, Google Antigravity's (the app, the IDE and the `agy`
-CLI) under `~/.gemini/antigravity*/brain`, and OpenAI Codex's under
-`~/.codex/sessions` and `~/.codex/archived_sessions` (or `$CODEX_HOME`). Every
-verb, filter and report reads them alike. An Antigravity conversation is cited
-as `<id>.jsonl:LINE`, a Codex thread by its `rollout-<time>-<id>.jsonl` file.
-
-```sh
-tx ran 'git push'                         # under every harness
-tx --harness antigravity heard caddy      # only Antigravity's conversations
-```
-
-`--harness` repeats to name several, and `tx files` shows by its path which
-harness a transcript is. A tool one harness has under another name is one tool:
-`--tool Bash` also selects Antigravity's `run_command` and Codex's
-`exec_command`, and `--tool Read` Antigravity's `read_file`. The kinds
-`tx records` names hold under every harness where it has them: a Codex
-thread's environment context is `environment`, a turn the user stopped
-`interrupted`. `--this-session` is the conversation `tx`
-runs in, whichever harness that is. `--cwd` matches an Antigravity conversation
-by the workspaces it was opened on; one started outside any workspace matches
-no `--cwd`; a Codex thread by the directory its first line records.
-
-Codex writes each message twice in a current thread; `tx` reads the one copy
-every thread has. An agent a thread spawned is a thread of its own beside its
-parent's: `--subagents` includes it, and `-s` with the parent's id selects both.
-A thread Codex has compressed (`.jsonl.zst`) is read, and cited under the name
-it had. Codex does not record whether a call succeeded. A command that failed
-is an error by its exit status, and so is a call Codex refused, could not parse
-or the user stopped, in any of the ways Codex 0.177 words those; a tool that
-failed in words of its own is not counted.
-
-Antigravity keeps a file attached to a prompt as a copy beside the
-conversation, named `media_<time>_<random>.<ext>`, not in the transcript.
-`heard` opens the copies whose type is text (`text/*`, JSON, XML, YAML and the
-like) and searches them as it does Claude Code's attached files;
-`--no-attachments` leaves them out. Images and other types are never opened:
-`cite` shows each as `[file TYPE PATH]`.
+Narrow any of them with `--this-session`, `-s ID`, `--cwd DIR`, `--since 2d`
+or `--tool GLOB`. `tx -h` lists every option; so does
+[docs/usage.md](docs/usage.md).
 
 ## Recipes
+
+Pick up where a directory's work left off:
 
 ```sh
 tx files --cwd . --since 1w                     # sessions started here this week
 tx heard '' --cwd . --since 1d -n 30            # what I asked for today
-tx said '(?i)todo|still open|next step' --cwd . --since 2d
-tx ran '(^|&& )git .*commit' --cwd . --since 3d # what got committed
-tx heard '' --this-session --since '2026-09-17 04:15' --until +7m
-tx said ERROR --tsv | cut -f1,2 | tx cite -     # read every hit in full
-tx span 120-180 --this-session                  # each call beside its result
-tx ran 'rm -rf' -C 2                            # the exchange around each one
-tx errors --tool Bash --since 1d
-tx reads '**/.env*' --since 1w                  # env files read this week
+tx said '(?i)todo|still open|next step|not yet' --cwd . --since 2d
 tx stats --by file --cwd . --since 1d           # files worked on, most read first
 ```
+
+Recall how something was done, in any session:
+
+```sh
+tx ran '(ssh|scp|rsync) .*staging' -on | tail -5   # the commands last used on a host
+tx ran pytest --this-session -on | tail -3         # how it was run before a compaction
+tx said '(?i)signing key|ssh-add' -on | tail -5    # what was concluded about a topic
+tx heard '(?i)prune|clean ?up' --since 2w          # what I said about it
+tx heard '' -s 25d17901 -n 0                       # every prompt of one session
+tx when caddy                                      # the days it came up
+```
+
+Read around a hit:
+
+```sh
+tx cite 25d17901:4120                           # one record whole, by session id prefix
+tx said '(?i)root cause' --since 1d --tsv | cut -f1,2 | tx cite -
+tx span 120-180 --this-session                  # each call beside its result
+tx span : --this-session --since '2026-09-17 04:15' --until +7m   # the same, by the clock
+tx ran 'rm -rf' -C 2                            # the exchange around each one
+```
+
+See what the tools did:
+
+```sh
+tx errors --since 1h                            # what just failed
+tx errors --tool Bash --subagents --since 1d    # failed commands, agents' included
+tx called '(?i)handover' --tool Write --since 3h   # files written, by what went in them
+tx reads '**/.env*' --since 1w                  # env files read this week
+```
+
+## More
+
+- [Usage](docs/usage.md): every command, option and output format
+- [Why tx exists](docs/why.md): what was tried before it, and how the verbs
+  were chosen
+- [Security](SECURITY.md): reporting a problem, and verifying a download
 
 ## License
 
