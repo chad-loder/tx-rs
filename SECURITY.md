@@ -15,5 +15,5 @@ binaries for macOS and Linux on arm64 and x86_64, built by GitHub Actions with
 signed build provenance. To check one:
 
 ```sh
-gh attestation verify tx-v0.2.0-aarch64-apple-darwin.tar.gz --repo chad-loder/tx-rs
+gh attestation verify tx-v0.2.1-aarch64-apple-darwin.tar.gz --repo chad-loder/tx-rs
 ```
