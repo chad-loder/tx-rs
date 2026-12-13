@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 
 use crate::cite;
 use crate::encode;
+use crate::harness;
 use crate::record::{body_message, body_queued, is_space, sender, truthy};
 
 /// One record kind: whether the verbs read it, and what `tx records` says it is.
@@ -186,7 +187,20 @@ pub fn listed() -> impl Iterator<Item = (&'static str, Kind)> {
             },
         )
     });
+    let own = harness::ALL.into_iter().flat_map(|h| h.kinds);
+    let harness = harness.chain(own.map(|&(name, about)| (name, Kind { about, ..UNLISTED })));
     conversation.chain(harness)
+}
+
+/// The harness kind a translator named the text it put before the model:
+/// the type of the record's first block, when that is text under a listed
+/// harness kind (see [`crate::harness::shape::added`]).
+fn added(rec: &Value) -> Option<&'static str> {
+    let first = rec.get("message")?.get("content")?.as_array()?.first()?;
+    let name = first.get("type")?.as_str()?;
+    first.get("text")?.as_str()?;
+    let known = listed().find(|&(listed, kind)| listed == name && !kind.conversation);
+    known.map(|(name, _)| name)
 }
 
 /// The listed kind `name`, or [`UNLISTED`].
@@ -296,7 +310,7 @@ impl Classifier {
                     match body_message(rec) {
                         Some(text) if !text.is_empty() => from_text(&text, rec),
                         _ if has_result(rec) => "tool_result",
-                        _ => "injected",
+                        _ => added(rec).unwrap_or("injected"),
                     }
                 }
             }

@@ -1,126 +1,86 @@
 //! `--cwd` and `--exclude-cwd`: conversations by the directory they started
 //! in.
 //!
-//! A conversation's directory is its main transcript's first recorded `cwd`;
-//! a subagent goes with its conversation. Folder names decide what they can,
-//! so most transcripts are never opened:
+//! Each harness says where its conversations started (its
+//! [`crate::harness::Launch`]), which may be several directories;
+//! what it says is read once and kept. A harness that names a transcript's
+//! folder for that directory lets the name decide what it can, so most
+//! transcripts are never opened:
 //!
 //! - A folder whose name the glob's folder regex rejects cannot hold a match,
 //!   and is skipped unlisted.
 //! - A literal glob's folder regex stands for exactly the directories it
 //!   names, provided no two directories share a folder name, so a matching
 //!   folder is taken whole.
-//! - Everything else (a wildcard or class, a name cut to [`NAME_MAX`] with a
-//!   hash, a name that is not a converted path) is decided by reading the
-//!   conversation's first `cwd`, once per conversation.
+//! - Everything else (a wildcard or class, or a name that is not a converted
+//!   path) is decided by where the harness says the conversation started.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Read as _;
-use std::path::Path;
-use std::sync::LazyLock;
 
 use regex::Regex;
-use regex::bytes::Regex as BytesRegex;
-use unicode_normalization::UnicodeNormalization;
 
 use crate::error::Result;
-use crate::glob::{canonical_glob, folder_regex, is_literal, path_regex};
-use crate::paths::{Env, NAME_MAX, join};
-
-/// The directory beneath a conversation that holds its subagents.
-pub const SUBAGENT_DIR: &str = "subagents";
-
-/// Bytes read at a time while looking for the first `cwd`.
-pub const CHUNK: usize = 1 << 16;
-
-static CWD: LazyLock<BytesRegex> = LazyLock::new(|| {
-    BytesRegex::new(r#"(?-u)"cwd"\s*:\s*"((?:[^"\\]|\\.)*)""#)
-        .unwrap_or_else(|e| unreachable!("constant pattern: {e}"))
-});
-
-/// A JSON string body, unescaped and in NFC.
-fn decode(body: &[u8]) -> Option<String> {
-    let mut quoted = Vec::with_capacity(body.len() + 2);
-    quoted.push(b'"');
-    quoted.extend_from_slice(body);
-    quoted.push(b'"');
-    let s: String = serde_json::from_slice(&quoted).ok()?;
-    Some(s.nfc().collect())
-}
-
-/// The first `cwd` a transcript records, NFC, read only as far as it.
-/// `None` when there is none, or it cannot be read or decoded.
-#[must_use]
-pub fn first_cwd(path: &str) -> Option<String> {
-    let mut fh = File::open(path).ok()?;
-    let mut buf: Vec<u8> = Vec::new();
-    loop {
-        let before = buf.len();
-        (&mut fh).take(CHUNK as u64).read_to_end(&mut buf).ok()?;
-        if buf.len() == before {
-            return None;
-        }
-        if let Some(m) = CWD.captures(&buf) {
-            return decode(m.get(1)?.as_bytes());
-        }
-        // Keep a tail long enough to hold a key split across chunks.
-        if buf.len() > CHUNK {
-            buf.drain(..buf.len() - CHUNK);
-        }
-    }
-}
-
-/// (project folder name, the conversation's main transcript) for `path`.
-#[must_use]
-pub fn folder_and_main(path: &str) -> (String, String) {
-    let parts: Vec<&str> = path.split('/').collect();
-    if let Some(i) = parts.iter().rposition(|p| *p == SUBAGENT_DIR)
-        && i > 1
-    {
-        let folder_dir = parts[..i - 1].join("/");
-        let main = join(&folder_dir, &format!("{}.jsonl", parts[i - 1]));
-        return (parts[i - 2].to_owned(), main);
-    }
-    let folder = if parts.len() > 1 {
-        parts[parts.len() - 2]
-    } else {
-        ""
-    };
-    (folder.to_owned(), path.to_owned())
-}
-
-/// Whether folder `name` is a converted path short enough to test.
-#[must_use]
-pub fn decidable(name: &str) -> bool {
-    name.starts_with('-') && name.chars().count() <= NAME_MAX
-}
+use crate::glob::{canonical_glob, is_literal, path_regex};
+use crate::harness::{self, Harness, Source, Started};
+use crate::paths::Env;
 
 #[derive(Debug)]
 struct Glob {
     path: Regex,
-    folder: Regex,
+    /// The folder names it can select, for each harness that names folders
+    /// for directories.
+    folders: HashMap<&'static str, Regex>,
     literal: bool,
 }
 
 impl Glob {
     fn new(arg: &str, env: &impl Env) -> Result<Self> {
         let g = canonical_glob(arg, env)?;
+        let folders = harness::ALL
+            .iter()
+            .filter_map(|h| Some((h.name, h.launch.folders.as_ref()?)))
+            .map(|(name, folders)| Ok((name, (folders.names)(&g)?)))
+            .collect::<Result<_>>()?;
         Ok(Self {
             path: path_regex(&g)?,
-            folder: folder_regex(&g)?,
+            folders,
             literal: is_literal(&g),
         })
     }
+
+    /// Whether a folder `harness` named `name` for a directory can hold a
+    /// conversation this selects.
+    fn admits(&self, harness: &Harness, name: &str) -> bool {
+        self.folders[harness.name].is_match(name)
+    }
 }
+
+/// The harness that named a folder `name` for the directory its conversations
+/// started in, if the name can decide a glob.
+fn namer(name: &str) -> Option<&'static Harness> {
+    harness::ALL.into_iter().find(|h| decides(h, name))
+}
+
+/// Whether `name` is a folder name of `harness`'s that can decide a glob.
+fn decides(harness: &Harness, name: &str) -> bool {
+    harness
+        .launch
+        .folders
+        .as_ref()
+        .is_some_and(|f| (f.decides)(name))
+}
+
+/// What a harness's record of where its conversations started lists: each
+/// conversation's directories, by its key there.
+type Listed = HashMap<String, Vec<String>>;
 
 /// Include and exclude globs over a conversation's starting directory.
 #[derive(Debug, Default)]
 pub struct CwdFilter {
     includes: Vec<Glob>,
     excludes: Vec<Glob>,
-    cwd: HashMap<String, Option<String>>,
-    read: usize,
+    /// Each record read, by where it is.
+    read: HashMap<String, Listed>,
 }
 
 impl CwdFilter {
@@ -139,8 +99,7 @@ impl CwdFilter {
         Ok(Self {
             includes: compile(includes)?,
             excludes: compile(excludes)?,
-            cwd: HashMap::new(),
-            read: 0,
+            read: HashMap::new(),
         })
     }
 
@@ -150,81 +109,92 @@ impl CwdFilter {
         !self.includes.is_empty() || !self.excludes.is_empty()
     }
 
-    /// How many transcripts have been opened for their first `cwd`.
+    /// How many records of where conversations started have been read.
     #[must_use]
     pub fn reads(&self) -> usize {
-        self.read
+        self.read.len()
     }
 
     /// Whether no transcript in folder `name` can be selected, from its name
-    /// alone; such a folder need not be listed.
+    /// alone; such a folder need not be listed. `known` is the harness that
+    /// keeps the folder, when the place it is in tells.
     #[must_use]
-    pub fn prunable(&self, name: &str) -> bool {
-        if !decidable(name) {
+    pub fn prunable(&self, known: Option<&'static Harness>, name: &str) -> bool {
+        let namer = known.map_or_else(|| namer(name), |h| decides(h, name).then_some(h));
+        let Some(harness) = namer else {
             return false;
-        }
-        if !self.includes.is_empty() && !self.includes.iter().any(|g| g.folder.is_match(name)) {
+        };
+        let admits = |g: &Glob| g.admits(harness, name);
+        if !self.includes.is_empty() && !self.includes.iter().any(admits) {
             return true;
         }
-        self.excludes
-            .iter()
-            .any(|g| g.literal && g.folder.is_match(name))
-    }
-
-    fn launch(&mut self, main: &str, path: &str) -> Option<String> {
-        let key = if Path::new(main).is_file() {
-            main
-        } else {
-            path
-        };
-        if let Some(cwd) = self.cwd.get(key) {
-            return cwd.clone();
-        }
-        self.read += 1;
-        let cwd = first_cwd(key);
-        self.cwd.insert(key.to_owned(), cwd.clone());
-        cwd
-    }
-
-    fn test(&mut self, exclude: bool, k: usize, name: &str, main: &str, path: &str) -> bool {
-        let g = if exclude {
-            &self.excludes[k]
-        } else {
-            &self.includes[k]
-        };
-        if decidable(name) {
-            if !g.folder.is_match(name) {
-                return false;
-            }
-            if g.literal {
-                return true;
-            }
-        }
-        let rx = g.path.clone();
-        self.launch(main, path).is_some_and(|cwd| rx.is_match(&cwd))
+        self.excludes.iter().any(|g| g.literal && admits(g))
     }
 
     /// Whether transcript `path` belongs to a selected conversation.
-    pub fn matches(&mut self, path: &str) -> bool {
-        let (name, main) = folder_and_main(path);
-        if !self.includes.is_empty()
-            && !(0..self.includes.len()).any(|k| self.test(false, k, &name, &main, path))
-        {
-            return false;
+    pub fn matches(&mut self, source: &Source) -> bool {
+        let Self {
+            includes,
+            excludes,
+            read,
+        } = self;
+        let (harness, path) = (source.harness, source.path.as_str());
+        let launch = &harness.launch;
+        let folder = launch
+            .folders
+            .as_ref()
+            .map(|f| (f.of)(path))
+            .filter(|name| decides(harness, name));
+        let mut started: Option<Vec<String>> = None;
+        let mut selects = |g: &Glob| {
+            if let Some(name) = &folder {
+                if !g.admits(harness, name) {
+                    return false;
+                }
+                if g.literal {
+                    return true;
+                }
+            }
+            started
+                .get_or_insert_with(|| directories(read, source))
+                .iter()
+                .any(|dir| g.path.is_match(dir))
+        };
+        (includes.is_empty() || includes.iter().any(&mut selects))
+            && !excludes.iter().any(&mut selects)
+    }
+}
+
+/// The directories the conversation of `source` started in, as its harness
+/// tells; none when nothing says. `read` keeps each record read.
+fn directories(read: &mut HashMap<String, Listed>, source: &Source) -> Vec<String> {
+    match source.harness.launch.started {
+        Started::Itself => source.opening().started.iter().cloned().collect(),
+        Started::Recorded { entry, read: list } => {
+            let Some((place, key)) = entry(&source.path) else {
+                return Vec::new();
+            };
+            read.entry(place)
+                .or_insert_with_key(|place| list(place))
+                .get(&key)
+                .cloned()
+                .unwrap_or_default()
         }
-        !(0..self.excludes.len()).any(|k| self.test(true, k, &name, &main, path))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use rstest::rstest;
 
     use super::*;
+    use crate::harness::claude::SUBAGENT_DIR;
+    use crate::harness::claude::layout::sanitize_path;
+    use crate::paths::canonical_path;
     use crate::paths::tests::env;
-    use crate::paths::{canonical_path, sanitize_path};
 
     fn long_dir() -> String {
         format!("/srv/{}", "l".repeat(250))
@@ -286,14 +256,14 @@ mod tests {
         for (name, is_dir) in list(dir) {
             let path = dir.join(&name);
             if is_dir {
-                if !(filter.is_active() && filter.prunable(&name)) {
+                if !(filter.is_active() && filter.prunable(None, &name)) {
                     walk(&path, filter, subagents, list, out);
                 }
                 continue;
             }
             let path = path.to_str().unwrap();
             let jsonl = Path::new(&name).extension().is_some_and(|e| e == "jsonl");
-            if !jsonl || (filter.is_active() && !filter.matches(path)) {
+            if !jsonl || (filter.is_active() && !filter.matches(&Source::named(path))) {
                 continue;
             }
             if !subagents && path.split('/').any(|p| p == SUBAGENT_DIR) {
@@ -332,100 +302,6 @@ mod tests {
         CwdFilter::new(includes, excludes, &env(&[])).unwrap()
     }
 
-    // --- first_cwd ---
-
-    #[test]
-    fn first_cwd_skips_bookkeeping_and_takes_the_first() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("t.jsonl");
-        fs::write(
-            &p,
-            started_in("/srv/app", &[r#"{"type": "mode", "mode": "normal"}"#]),
-        )
-        .unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/srv/app"));
-    }
-
-    #[test]
-    fn first_cwd_unescapes_and_normalizes() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("t.jsonl");
-        fs::write(
-            &p,
-            concat!(r#"{"cwd": "C:\\x \"q\" cafe"#, "\x5cu0301", "\"}\n"),
-        )
-        .unwrap();
-        assert_eq!(
-            first_cwd(p.to_str().unwrap()).as_deref(),
-            Some("C:\\x \"q\" caf\u{e9}")
-        );
-    }
-
-    #[test]
-    fn first_cwd_past_and_across_a_chunk_boundary() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("t.jsonl");
-        let pad = serde_json::json!({"type": "user", "message": "x".repeat(CHUNK * 2)});
-        fs::write(&p, format!("{pad}\n{{\"cwd\": \"/deep\"}}\n")).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/deep"));
-        let mut head = b"{\"pad\":\"".to_vec();
-        head.extend(std::iter::repeat_n(b'y', CHUNK - 12));
-        head.extend_from_slice(b"\",\"cwd\":\"/split\"}\n");
-        let key = head.windows(5).position(|w| w == b"\"cwd\"").unwrap();
-        let val = head.windows(6).position(|w| w == b"/split").unwrap();
-        assert!(key < CHUNK && CHUNK < val, "the key straddles the boundary");
-        fs::write(&p, &head).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/split"));
-    }
-
-    #[rstest]
-    #[case::absent(b"{\"type\":\"mode\"}\n")]
-    #[case::escape_json_lacks(b"{\"cwd\":\"\\x\"}\n")]
-    fn first_cwd_none_when_absent_or_malformed(#[case] content: &[u8]) {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("t.jsonl");
-        fs::write(&p, content).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()), None);
-    }
-
-    #[test]
-    fn first_cwd_none_when_unreadable() {
-        let d = tempfile::tempdir().unwrap();
-        assert_eq!(
-            first_cwd(d.path().join("missing.jsonl").to_str().unwrap()),
-            None
-        );
-    }
-
-    #[test]
-    fn first_cwd_ignores_a_cwd_inside_a_string() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("t.jsonl");
-        let fake = serde_json::json!({"text": "echo {\"cwd\":\"/fake\"}"});
-        fs::write(&p, format!("{fake}\n{{\"cwd\": \"/real\"}}\n")).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/real"));
-    }
-
-    // --- folder_and_main, decidable ---
-
-    #[rstest]
-    #[case("/p/-srv-app/S.jsonl", ("-srv-app", "/p/-srv-app/S.jsonl"))]
-    #[case("/p/-srv-app/S/subagents/agent-1.jsonl", ("-srv-app", "/p/-srv-app/S.jsonl"))]
-    #[case("subagents/agent-1.jsonl", ("subagents", "subagents/agent-1.jsonl"))]
-    #[case("t.jsonl", ("", "t.jsonl"))]
-    fn folder_and_main_cases(#[case] path: &str, #[case] want: (&str, &str)) {
-        let (folder, main) = folder_and_main(path);
-        assert_eq!((folder.as_str(), main.as_str()), want);
-    }
-
-    #[rstest]
-    #[case("-srv-app", true)]
-    #[case::override_name("shared", false)]
-    #[case::cut_and_hashed(&format!("-{}", "a".repeat(NAME_MAX)), false)]
-    fn decidable_cases(#[case] name: &str, #[case] want: bool) {
-        assert_eq!(decidable(name), want);
-    }
-
     // --- CwdFilter ---
 
     #[test]
@@ -448,7 +324,7 @@ mod tests {
         #[case] name: &str,
         #[case] want: bool,
     ) {
-        assert_eq!(filter(includes, excludes).prunable(name), want);
+        assert_eq!(filter(includes, excludes).prunable(None, name), want);
     }
 
     #[rstest]
@@ -548,7 +424,11 @@ mod tests {
     #[test]
     fn root_glob_keeps_every_folder() {
         let f = filter(&["/"], &[]);
-        assert!(!["-", "-srv-app", "shared"].iter().any(|n| f.prunable(n)));
+        assert!(
+            !["-", "-srv-app", "shared"]
+                .iter()
+                .any(|n| f.prunable(None, n))
+        );
     }
 
     #[test]
@@ -556,11 +436,20 @@ mod tests {
         let long_dir = format!("/srv/{}", "d".repeat(250));
         let f = filter(&[&long_dir], &[]);
         assert!(
-            !f.prunable(&sanitize_path(&long_dir)),
+            !f.prunable(None, &sanitize_path(&long_dir)),
             "cut and hashed: read instead"
         );
-        assert!(!f.prunable(&sanitize_path(&format!("{long_dir}/x"))));
-        assert!(f.prunable(&format!("-srv-{}", "e".repeat(40))));
+        assert!(!f.prunable(None, &sanitize_path(&format!("{long_dir}/x"))));
+        assert!(f.prunable(None, &format!("-srv-{}", "e".repeat(40))));
+    }
+
+    #[test]
+    fn a_folder_is_pruned_by_the_naming_of_the_harness_that_keeps_it() {
+        let f = filter(&["/srv/app"], &[]);
+        let name = "-srv-other";
+        assert!(f.prunable(None, name));
+        assert!(f.prunable(Some(&harness::claude::HARNESS), name));
+        assert!(!f.prunable(Some(&harness::antigravity::HARNESS), name));
     }
 
     #[test]

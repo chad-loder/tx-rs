@@ -71,6 +71,8 @@ pub struct Args {
     pub width: i64,
     /// `-j/--jobs`.
     pub jobs: i64,
+    /// `--harness`.
+    pub harness: Vec<String>,
     /// `--root`, `None` when not given.
     pub root: Option<Vec<String>>,
     /// `-s/--session`.
@@ -147,6 +149,7 @@ enum Dest {
     By,
     Width,
     Jobs,
+    Harness,
     Root,
     Session,
     ExcludeSession,
@@ -194,6 +197,7 @@ static OPTIONS: &[Opt] = &[
     opt(&["--by"], Takes::Choice(BY), Dest::By),
     opt(&["-W", "--width"], Takes::Int, Dest::Width),
     opt(&["-j", "--jobs"], Takes::Int, Dest::Jobs),
+    opt(&["--harness"], Takes::Str, Dest::Harness),
     opt(&["--root"], Takes::Str, Dest::Root),
     opt(&["-s", "--session"], Takes::Str, Dest::Session),
     opt(&["--exclude-session"], Takes::Str, Dest::ExcludeSession),
@@ -363,6 +367,7 @@ impl Args {
             by: "transcript".into(),
             width: defaults.width,
             jobs: defaults.jobs,
+            harness: Vec::new(),
             root: None,
             session: Vec::new(),
             exclude_session: Vec::new(),
@@ -465,6 +470,7 @@ fn apply(a: &mut Args, o: &Opt, value: Option<String>) -> Result<(), String> {
         Dest::By => a.by = v,
         Dest::Width => a.width = int(o, &v)?,
         Dest::Jobs => a.jobs = int(o, &v)?,
+        Dest::Harness => a.harness.push(v),
         Dest::Root => a.root.get_or_insert_with(Vec::new).push(v),
         Dest::Session => a.session.push(v),
         Dest::ExcludeSession => a.exclude_session.push(v),

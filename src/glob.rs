@@ -363,9 +363,10 @@ fn name_body(tokens: &[Token]) -> String {
     out
 }
 
-/// A regex over folder names that every session `glob` selects lands in.
+/// A regex over Claude Code's folder names that every session `glob` selects
+/// lands in.
 ///
-/// Valid only for names of at most [`paths::NAME_MAX`] characters; a longer
+/// Valid only for names of at most [`crate::harness::claude::layout::NAME_MAX`] characters; a longer
 /// one carries a hash and needs its transcript read.
 ///
 /// # Errors
@@ -458,6 +459,7 @@ mod tests {
 
     use super::Token::{Any, Brace, Class, DStar, DStarSlash, Lit, Star};
     use super::*;
+    use crate::harness::claude::layout as claude;
     use crate::paths::ProcessEnv;
     use crate::paths::tests::FakeEnv;
 
@@ -671,7 +673,7 @@ mod tests {
     fn cwd_for_a_deleted_dir_matches_by_its_typed_path() {
         let tmp = tempfile::tempdir().unwrap();
         let gone = format!("{}/gone/App", s(tmp.path()));
-        let name = paths::sanitize_path(&paths::canonical_path(&gone, &ProcessEnv).unwrap());
+        let name = claude::sanitize_path(&paths::canonical_path(&gone, &ProcessEnv).unwrap());
         let rx = folder_regex(&canonical_glob(&gone, &ProcessEnv).unwrap()).unwrap();
         assert!(rx.is_match(&name));
         assert!(
@@ -815,8 +817,8 @@ mod tests {
                 path = nfc(&format!("{path}/{}", rnd.choice(PIECES))); // a directory beneath
             }
             let glob = random_glob(&path, &mut rnd);
-            let name = paths::sanitize_path(&path);
-            if name.len() > paths::NAME_MAX {
+            let name = claude::sanitize_path(&path);
+            if name.len() > claude::NAME_MAX {
                 continue;
             }
             let hit = path_regex(&glob).unwrap().is_match(&path);
@@ -840,8 +842,8 @@ mod tests {
         let mut rnd = Rng(7);
         for _ in 0..3000 {
             let d = nfc(&random_path(&mut rnd));
-            let s = paths::sanitize_path(&d);
-            let name = paths::sanitize_path(&nfc(&random_path(&mut rnd)));
+            let s = claude::sanitize_path(&d);
+            let name = claude::sanitize_path(&nfc(&random_path(&mut rnd)));
             let rx = folder_regex(&d).unwrap();
             for candidate in [name, s.clone(), format!("{s}-x"), format!("{s}x")] {
                 let want = candidate == s || candidate.starts_with(&format!("{s}-"));

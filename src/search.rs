@@ -13,14 +13,15 @@ use serde_json::Value;
 use crate::abbrev::{BUDGET, abbreviate};
 use crate::cli::args::Format;
 use crate::clock;
-use crate::cwd::{CwdFilter, SUBAGENT_DIR};
+use crate::cwd::CwdFilter;
 use crate::error::Result;
 use crate::filter::Filter;
+use crate::harness::{self, Dir, Harness, Root, Source};
 use crate::kinds::{self, Classifier};
 use crate::paths::{self, Env, join};
 use crate::pending;
 use crate::render::{Row, cut, field};
-use crate::scan::{Latest, Prefilter, candidates, follows_compaction};
+use crate::scan::{Latest, Prefilters, candidates, follows_compaction};
 use crate::verbs::{Query, Verb};
 
 /// `-s` and `--exclude-session`: a substring of a transcript's file name or
@@ -64,6 +65,10 @@ where
 /// Without `subagents`, a subagent transcript is kept only when a session
 /// include names the file itself. A root that is a file is taken as given.
 ///
+/// A directory that is one whole session of another agent (see
+/// [`Root::dir`]) gives that session's transcript and is not
+/// walked.
+///
 /// `cwd`, when given, skips the project folders it prunes and keeps only
 /// the transcripts it selects.
 ///
@@ -71,16 +76,16 @@ where
 ///
 /// A root that is not a usable path.
 pub fn discover(
-    roots: &[String],
+    roots: &[Root],
     session: &SessionFilter,
     subagents: bool,
     mut cwd: Option<&mut CwdFilter>,
     env: &impl Env,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Source>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for given in roots {
-        let top = paths::arg_path(given, env)?;
+        let top = paths::arg_path(&given.path, env)?;
         let one = fs::metadata(&top).is_ok_and(|m| m.is_file());
         let mut walk: Vec<(String, Vec<String>)> = Vec::new();
         if one {
@@ -94,32 +99,38 @@ pub fn discover(
             };
             walk.push((dir.to_owned(), vec![name.to_owned()]));
         } else {
-            walk_dir(&top, cwd.as_deref(), &mut walk);
+            walk_dir(given, &top, cwd.as_deref(), &mut walk);
         }
         for (dir, names) in walk {
-            let sub = !one && dir.split('/').any(|p| p == SUBAGENT_DIR);
             for n in names {
-                #[allow(
-                    clippy::case_sensitive_file_extension_comparisons,
-                    reason = "Claude Code names transcripts in lowercase"
-                )]
-                if !n.ends_with(".jsonl") {
+                if !harness::transcript(&n) {
                     continue;
                 }
-                let path = join(&dir, &n);
-                if session.is_active() && !session.matches(&path) {
+                let found = Source::under(given, join(&dir, &n));
+                let path = &found.path;
+                // An agent's transcript is also known by the conversations
+                // it was dispatched under, wherever its harness keeps it.
+                let above: &[String] = if one || (subagents && !session.is_active()) {
+                    &[]
+                } else {
+                    &found.opening().above
+                };
+                let sub = !above.is_empty();
+                let mut known = vec![path.as_str()];
+                known.extend(above.iter().map(String::as_str));
+                if session.is_active() && !session.matches_any(&known) {
                     continue;
                 }
-                if cwd.as_deref_mut().is_some_and(|c| !c.matches(&path)) {
+                if cwd.as_deref_mut().is_some_and(|c| !c.matches(&found)) {
                     continue;
                 }
                 if sub && !subagents && !(session.is_active() && session.included(&n)) {
                     continue;
                 }
-                let real = fs::canonicalize(&path)
+                let real = fs::canonicalize(path)
                     .map_or_else(|_| path.clone(), |p| p.to_string_lossy().into_owned());
                 if seen.insert(real) {
-                    out.push(path);
+                    out.push(found);
                 }
             }
         }
@@ -129,8 +140,9 @@ pub fn discover(
 
 /// A top-down walk of `dir` without following links: each directory's
 /// non-directory entries, then its subdirectories in turn. Unreadable
-/// directories are skipped.
-fn walk_dir(dir: &str, cwd: Option<&CwdFilter>, out: &mut Vec<(String, Vec<String>)>) {
+/// directories are skipped, and a session's own directory gives only its
+/// transcript. `root` is the place `dir` is in.
+fn walk_dir(root: &Root, dir: &str, cwd: Option<&CwdFilter>, out: &mut Vec<(String, Vec<String>)>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -141,24 +153,32 @@ fn walk_dir(dir: &str, cwd: Option<&CwdFilter>, out: &mut Vec<(String, Vec<Strin
         let path = e.path();
         if path.is_dir() {
             let link = e.file_type().is_ok_and(|t| t.is_symlink());
-            if !link && !cwd.is_some_and(|c| c.prunable(&name)) {
+            if !link && !cwd.is_some_and(|c| c.prunable(root.harness, &name)) {
                 dirs.push(name);
             }
         } else {
             names.push(name);
         }
     }
+    if let Dir::Session(transcript) = root.dir(dir, &dirs) {
+        let found = transcript.as_deref().and_then(|t| t.rsplit_once('/'));
+        out.extend(found.map(|(dir, name)| (dir.to_owned(), vec![name.to_owned()])));
+        return;
+    }
     out.push((dir.to_owned(), names));
     for d in dirs {
-        walk_dir(&join(dir, &d), cwd, out);
+        walk_dir(root, &join(dir, &d), cwd, out);
     }
 }
 
 /// The name each transcript is shown under: its file name, or, where two
 /// share one, the shortest trailing part of the path that tells them apart.
+/// The path is the [`Source::logical`] one, so a session kept as a directory
+/// is named for the session too.
 #[must_use]
-pub fn labels(paths: &[String]) -> HashMap<String, String> {
-    let parts: Vec<Vec<&str>> = paths
+pub fn labels(paths: &[Source]) -> HashMap<String, String> {
+    let logical: Vec<_> = paths.iter().map(Source::logical).collect();
+    let parts: Vec<Vec<&str>> = logical
         .iter()
         .map(|p| {
             p.split('/')
@@ -188,12 +208,15 @@ pub fn labels(paths: &[String]) -> HashMap<String, String> {
             }
             k += 1;
         }
-        out.insert(paths[i].clone(), p[p.len().saturating_sub(k)..].join("/"));
+        out.insert(
+            paths[i].path.clone(),
+            p[p.len().saturating_sub(k)..].join("/"),
+        );
     }
     out
 }
 
-/// The `"type"` members a record of one of `types` holds in its raw line,
+/// The `"type"` members a record of one of the raw `types` holds in its line,
 /// with or without a space after the colon. A line holding none is
 /// skipped unparsed; one holding a nested `"type"` of the same name is only
 /// parsed for nothing.
@@ -226,7 +249,7 @@ pub struct Scan<'a> {
     /// The patterns and filters.
     pub query: &'a Query,
     /// Lines without one of these literals are skipped unparsed.
-    pub pre: Option<&'a Prefilter>,
+    pub pre: &'a Prefilters,
     /// Characters of text kept per row.
     pub width: usize,
     /// `--from-line`, 0 when unset.
@@ -278,8 +301,9 @@ impl Scan<'_> {
 
     /// Every hit in the transcript at `path`; none when it cannot be read.
     #[must_use]
-    pub fn file(&self, path: &str) -> Vec<Found> {
-        let Ok(blob) = fs::read(path) else {
+    pub fn file(&self, source: &Source) -> Vec<Found> {
+        let path = source.path.as_str();
+        let Ok(blob) = source.read() else {
             return Vec::new();
         };
         let base = self.labels.get(path).cloned().unwrap_or_else(|| {
@@ -292,11 +316,13 @@ impl Scan<'_> {
             Mode::When => Some(Verb::Heard),
             Mode::Records | Mode::Kinds => None,
         };
-        let markers = verb.map(|v| type_markers(v.types()));
+        let harness = source.harness;
+        let markers = verb.map(|v| type_markers(&harness.raw_types(v.types())));
+        let reader = source.reader();
         let mut names = Classifier::new();
         let mut hits = Vec::new();
-        let mut latest = Latest::default();
-        for c in candidates(&blob, self.pre) {
+        let mut latest = Latest::new(harness.lines.stamp);
+        for c in candidates(&blob, self.pre.of(harness)) {
             if self.lo != 0 && c.line < self.lo {
                 continue;
             }
@@ -309,7 +335,7 @@ impl Scan<'_> {
             {
                 continue;
             }
-            let Ok(rec) = serde_json::from_slice::<Value>(c.raw) else {
+            let Ok(rec) = reader.parse(c.raw) else {
                 continue;
             };
             if !rec.is_object() {
@@ -407,11 +433,10 @@ impl Scan<'_> {
 
     /// Every hit in `files`, scanned on `jobs` threads, in no set order.
     #[must_use]
-    pub fn run(&self, files: &[String], jobs: usize) -> Vec<Found> {
-        let recent: Vec<String> = files
+    pub fn run(&self, files: &[Source], jobs: usize) -> Vec<Found> {
+        let recent: Vec<&Source> = files
             .iter()
-            .filter(|f| self.may_reach_since(f))
-            .cloned()
+            .filter(|f| self.may_reach_since(&f.path))
             .collect();
         let files = recent.as_slice();
         if jobs <= 1 || files.len() <= 1 {
@@ -419,9 +444,9 @@ impl Scan<'_> {
         }
         // Biggest first: sizes span over 100x, and a big file drawn last
         // would run alone at the end.
-        let mut order: Vec<(u64, &String)> = files
+        let mut order: Vec<(u64, &Source)> = files
             .iter()
-            .map(|f| (fs::metadata(f).map_or(0, |m| m.len()), f))
+            .map(|&f| (fs::metadata(&f.path).map_or(0, |m| m.len()), f))
             .collect();
         order.sort_by_key(|&(n, _)| std::cmp::Reverse(n));
         let next = AtomicUsize::new(0);
@@ -447,25 +472,23 @@ impl Scan<'_> {
 /// The calls this session still awaits, read from its own transcript among
 /// `files`; empty outside a session.
 #[must_use]
-pub fn pending_here(files: &[String], here: Option<&str>) -> HashSet<String> {
-    let Some(here) = here else {
-        return HashSet::new();
+pub fn pending_here(files: &[Source], here: &[(&'static Harness, String)]) -> HashSet<String> {
+    let own = |f: &Source| {
+        here.iter()
+            .any(|(h, id)| *h == f.harness && f.is_session(id))
     };
-    let own = format!("{here}.jsonl");
     files
         .iter()
-        .find(|f| {
-            Path::new(f)
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy() == own)
-        })
-        .map_or_else(HashSet::new, |f| pending::pending_calls(Path::new(f)))
+        .filter(|f| own(f))
+        .flat_map(pending::pending_calls)
+        .collect()
 }
 
 /// The `tx: no transcripts under ...` message.
 #[must_use]
-pub fn no_transcripts(roots: &[String], session: &SessionFilter) -> String {
-    let mut msg = format!("no transcripts under {}", roots.join(", "));
+pub fn no_transcripts(roots: &[Root], session: &SessionFilter) -> String {
+    let places: Vec<&str> = roots.iter().map(|r| r.path.as_str()).collect();
+    let mut msg = format!("no transcripts under {}", places.join(", "));
     if session.is_active() {
         msg.push_str(" matching the -s/--exclude-session filter");
     }
@@ -483,6 +506,7 @@ mod tests {
     #[test]
     fn labels_are_names_unless_shared() {
         let p = paths(&["/r/a/x.jsonl", "/r/b/x.jsonl", "/r/a/y.jsonl"]);
+        let p: Vec<Source> = p.into_iter().map(Source::named).collect();
         let l = labels(&p);
         assert_eq!(l["/r/a/x.jsonl"], "a/x.jsonl");
         assert_eq!(l["/r/b/x.jsonl"], "b/x.jsonl");
@@ -501,7 +525,10 @@ mod tests {
     #[test]
     fn discover_skips_subagents_unless_asked_or_named() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
+        let root = Root {
+            path: dir.path().to_string_lossy().into_owned(),
+            harness: None,
+        };
         let sub = dir.path().join("proj/s1/subagents");
         fs::create_dir_all(&sub).unwrap();
         fs::write(dir.path().join("proj/s1.jsonl"), "").unwrap();
@@ -513,7 +540,7 @@ mod tests {
             let found = discover(std::slice::from_ref(&root), s, all, None, &env).unwrap();
             let mut names: Vec<String> = found
                 .iter()
-                .map(|p| p.rsplit('/').next().unwrap().to_owned())
+                .map(|p| p.path.rsplit('/').next().unwrap().to_owned())
                 .collect();
             names.sort();
             names

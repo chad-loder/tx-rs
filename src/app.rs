@@ -15,11 +15,12 @@ use crate::context::{self, Style};
 use crate::cwd::CwdFilter;
 use crate::encode::quote;
 use crate::error::{Error, Result};
+use crate::harness::{self, Harness, Root, Source};
 use crate::kinds;
-use crate::paths::{self, Env};
+use crate::paths::Env;
 use crate::pattern::{self, Patterns};
 use crate::render::{self, Line, Output, Row};
-use crate::scan::Prefilter;
+use crate::scan::Prefilters;
 use crate::search::{self, Found, Mode, Scan, SessionFilter};
 use crate::tools;
 use crate::toon;
@@ -105,12 +106,20 @@ pub fn main<E: Env>(
         roots.extend(a.root.take().unwrap_or_default());
         a.root = Some(roots);
     }
-    let roots = a.root.clone().unwrap_or_else(|| vec![default_root(w.env)]);
+    let mut harnesses = harnesses(&a)?;
+    if a.this_session {
+        let (harness, id) = this_session(&harnesses, w.env)?;
+        // Its own harness's transcripts are the only ones that can be it.
+        harnesses = vec![harness];
+        a.session.push(id);
+    }
+    let roots = roots(&a, &harnesses, w.env);
     let filters = build_filters(&mut a, w.env)?;
     let ctx = Ctx {
         a: &a,
         w,
         roots: &roots,
+        harnesses: &harnesses,
         session: &filters.session,
         cwd: RefCell::new(filters.cwd),
         width,
@@ -121,9 +130,9 @@ pub fn main<E: Env>(
     match sub {
         "files" => {
             let mut found = ctx.discover()?;
-            found.sort();
+            found.sort_by(|a, b| a.path.cmp(&b.path));
             for p in &found {
-                writeln!(out, "{p}").map_err(write_err)?;
+                writeln!(out, "{}", p.path).map_err(write_err)?;
             }
             Ok(u8::from(found.is_empty()))
         }
@@ -192,10 +201,46 @@ fn write_err(e: io::Error) -> Error {
     }
 }
 
-/// `TX_ROOT`, or Claude Code's projects directory.
-fn default_root(env: &impl Env) -> String {
-    env.var("TX_ROOT")
-        .unwrap_or_else(|| paths::projects_dir(env))
+/// The harnesses `--harness` names; every one when it names none.
+fn harnesses(a: &Args) -> Result<Vec<&'static Harness>> {
+    if a.harness.is_empty() {
+        return Ok(harness::ALL.to_vec());
+    }
+    a.harness
+        .iter()
+        .map(|name| {
+            harness::named(name).ok_or_else(|| {
+                Error::usage(format!(
+                    "harness {}: not one of {}",
+                    quote(name),
+                    harness::names()
+                ))
+            })
+        })
+        .collect()
+}
+
+/// Where transcripts are looked for: each `--root`; else `TX_ROOT`; else
+/// where each of `harnesses` keeps its own. In a place the user names, each
+/// transcript says whose it is.
+fn roots(a: &Args, harnesses: &[&'static Harness], env: &impl Env) -> Vec<Root> {
+    let named = a.root.clone().or_else(|| Some(vec![env.var("TX_ROOT")?]));
+    if let Some(paths) = named {
+        let harness = None;
+        return paths
+            .into_iter()
+            .map(|path| Root { path, harness })
+            .collect();
+    }
+    harnesses
+        .iter()
+        .flat_map(|&h| {
+            (h.roots)(env).into_iter().map(move |path| Root {
+                path,
+                harness: Some(h),
+            })
+        })
+        .collect()
 }
 
 struct Filters {
@@ -230,16 +275,8 @@ fn build_filters(a: &mut Args, env: &impl Env) -> Result<Filters> {
             ));
         }
     }
-    let tools = verbs::name_filter(&a.tool, &a.exclude_tool)?;
+    let tools = verbs::tool_filter(&a.tool, &a.exclude_tool)?;
     let cwd = CwdFilter::new(&a.cwd, &a.exclude_cwd, env)?;
-    if a.this_session {
-        let Some(here) = here_session(env) else {
-            return usage(
-                "--this-session works only inside a Claude Code session; CLAUDE_CODE_SESSION_ID is not set",
-            );
-        };
-        a.session.push(here);
-    }
     Ok(Filters {
         session: search::session_filter(&a.session, &a.exclude_session),
         tools: tools.is_active().then_some(tools),
@@ -247,14 +284,45 @@ fn build_filters(a: &mut Args, env: &impl Env) -> Result<Filters> {
     })
 }
 
-fn here_session(env: &impl Env) -> Option<String> {
-    env.var("CLAUDE_CODE_SESSION_ID").filter(|s| !s.is_empty())
+/// The session `--this-session` means: the one tx runs in, of one of
+/// `harnesses`.
+///
+/// # Errors
+///
+/// When tx runs in no session of theirs, or in more than one: an agent
+/// started from another's session is in both, and only `--harness` says
+/// which is meant.
+fn this_session(
+    harnesses: &[&'static Harness],
+    env: &impl Env,
+) -> Result<(&'static Harness, String)> {
+    let mut here = harness::here(env);
+    here.retain(|(h, _)| harnesses.contains(h));
+    if here.len() > 1 {
+        let names: Vec<&str> = here.iter().map(|(h, _)| h.name).collect();
+        return usage(format!(
+            "--this-session: tx runs inside a session of each of {}; say which with --harness",
+            names.join(", ")
+        ));
+    }
+    here.pop().map_or_else(
+        || {
+            let vars: Vec<&str> = harnesses.iter().map(|h| h.session_var).collect();
+            usage(format!(
+                "--this-session works only inside an agent's session; none of {} is set",
+                vars.join(", ")
+            ))
+        },
+        Ok,
+    )
 }
 
 struct Ctx<'a, E: Env> {
     a: &'a Args,
     w: &'a World<'a, E>,
-    roots: &'a [String],
+    roots: &'a [Root],
+    /// The harnesses whose transcripts are kept.
+    harnesses: &'a [&'static Harness],
     session: &'a SessionFilter,
     cwd: RefCell<Option<CwdFilter>>,
     width: usize,
@@ -264,15 +332,17 @@ struct Ctx<'a, E: Env> {
 }
 
 impl<E: Env> Ctx<'_, E> {
-    fn discover(&self) -> Result<Vec<String>> {
+    fn discover(&self) -> Result<Vec<Source>> {
         let mut cwd = self.cwd.borrow_mut();
-        search::discover(
+        let mut files = search::discover(
             self.roots,
             self.session,
             self.a.subagents,
             cwd.as_mut(),
             self.w.env,
-        )
+        )?;
+        files.retain(|f| self.harnesses.contains(&f.harness));
+        Ok(files)
     }
 
     /// Every hit for `mode` across the roots; none, with a note on `err`,
@@ -281,7 +351,7 @@ impl<E: Env> Ctx<'_, E> {
         &self,
         mode: Mode,
         query: &Query,
-        pre: Option<&Prefilter>,
+        pre: &Prefilters,
         tslen: usize,
         err: &mut dyn Write,
     ) -> Result<Vec<Found>> {
@@ -292,8 +362,7 @@ impl<E: Env> Ctx<'_, E> {
             return Ok(Vec::new());
         }
         let labels = search::labels(&files);
-        let here = here_session(self.w.env);
-        let pending = search::pending_here(&files, here.as_deref());
+        let pending = search::pending_here(&files, &harness::here(self.w.env));
         let scan = Scan {
             mode,
             query,
@@ -335,13 +404,21 @@ impl<E: Env> Ctx<'_, E> {
             kinds: None,
         };
         let verb = Verb::of(&a.sub).unwrap_or(Verb::Heard);
-        let mut literals = pattern::prefilter_all(includes);
-        if literals.is_none() && includes.is_empty() && verb.is_call() {
-            literals = Some(vec![br#""tool_use""#.to_vec()]);
-        }
-        let pre = Prefilter::new(&literals.unwrap_or_default())?;
+        let named = pattern::prefilter_all(includes);
+        let pre = Prefilters::new(|h| {
+            let mut literals = named.clone();
+            if literals.is_none() && includes.is_empty() && verb.is_call() {
+                literals = Some(vec![h.lines.call.to_vec()]);
+            }
+            // A file kept outside a transcript can match what its line does
+            // not.
+            if let (Some(literals), Verb::Heard, true) = (&mut literals, verb, query.attachments) {
+                literals.extend(h.lines.attached.map(<[u8]>::to_vec));
+            }
+            literals
+        })?;
         if a.sub == "when" {
-            let hits = self.run(Mode::When, &query, pre.as_ref(), 10, err)?;
+            let hits = self.run(Mode::When, &query, &pre, 10, err)?;
             let mut days: BTreeMap<String, usize> = BTreeMap::new();
             for f in &hits {
                 if let Found::Key(d) = f {
@@ -353,7 +430,7 @@ impl<E: Env> Ctx<'_, E> {
             }
             return Ok(u8::from(hits.is_empty()));
         }
-        let hits = self.run(Mode::Verb(verb), &query, pre.as_ref(), self.tslen, err)?;
+        let hits = self.run(Mode::Verb(verb), &query, &pre, self.tslen, err)?;
         let mut lines = render::dedupe_echo(sorted_rows(hits), ECHO_WINDOW);
         let mut refine = String::from("--this-session or -s <id>, --from-line/--to-line");
         if !a.word {
@@ -484,7 +561,8 @@ impl<E: Env> Ctx<'_, E> {
             }
         };
         let base = if fname.is_empty() {
-            path.rsplit('/').next().unwrap_or(path).to_owned()
+            let shown = path.logical();
+            shown.rsplit('/').next().unwrap_or(&shown).to_owned()
         } else {
             fname
         };
@@ -503,7 +581,7 @@ impl<E: Env> Ctx<'_, E> {
         let a = self.a;
         let kind = a.pos.first();
         let mut query = Query::default();
-        let mut pre = None;
+        let mut pre = Prefilters::default();
         if let Some(kind) = kind {
             let includes: Vec<String> = a.pos.get(1).into_iter().cloned().collect();
             query.patterns.includes = includes
@@ -511,19 +589,21 @@ impl<E: Env> Ctx<'_, E> {
                 .map(|p| pattern::compile(p, a.word))
                 .collect::<Result<_>>()?;
             query.kinds = Some(verbs::name_filter([kind], [""; 0])?);
-            let literals = match kinds::literal(kind) {
-                Some(lit) => Some(vec![lit.into_bytes()]),
-                None if !includes.is_empty() => pattern::prefilter_all(&includes),
-                None => None,
-            };
-            pre = Prefilter::new(&literals.unwrap_or_default())?;
+            // A kind's name is in the raw line only where records are read
+            // as they are written.
+            let named = kinds::literal(kind);
+            pre = Prefilters::new(|h| match &named {
+                Some(lit) if h.lines.types.is_empty() => Some(vec![lit.clone().into_bytes()]),
+                _ if !includes.is_empty() => pattern::prefilter_all(&includes),
+                _ => None,
+            })?;
         }
         let mode = if kind.is_some() {
             Mode::Records
         } else {
             Mode::Kinds
         };
-        let hits = self.run(mode, &query, pre.as_ref(), self.tslen, err)?;
+        let hits = self.run(mode, &query, &pre, self.tslen, err)?;
         if let Some(kind) = kind
             && hits.is_empty()
             && !kind.contains(['*', '?', '['])
@@ -646,7 +726,7 @@ fn tooling<E: Env>(
         writeln!(err, "tx: {msg}").map_err(write_err)?;
         return Ok(1);
     }
-    files.sort();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     let bounds = tools::Bounds {
         since: ctx.since,
         until: ctx.until,

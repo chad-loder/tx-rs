@@ -12,6 +12,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::harness::Source;
+
 /// Bytes read back from the end of a transcript; a turn's pending calls fit.
 pub const TAIL: u64 = 1 << 18;
 
@@ -21,20 +23,22 @@ pub const TAIL: u64 = 1 << 18;
 /// text and thinking may sit among the calls; a `user` record, a tool result
 /// or a prompt, ends the turn's tail. A file that cannot be read has none.
 #[must_use]
-pub fn pending_calls(path: &Path) -> HashSet<String> {
-    let Ok((tail, size)) = read_tail(path) else {
+pub fn pending_calls(source: &Source) -> HashSet<String> {
+    let Ok((tail, size)) = read_tail(Path::new(&source.path)) else {
         return HashSet::new();
     };
     // The first line may be cut mid-record when the read starts past byte 0.
     let skip = usize::from(size > TAIL);
     let mut ids = HashSet::new();
+    // Read backward, a record's call ids must not depend on those before it.
+    let reader = source.reader();
     let lines: Vec<&[u8]> = tail.split(|&b| b == b'\n').skip(skip).collect();
     for &raw in lines.iter().rev() {
         // ASCII whitespace here includes vertical tab and form feed.
         if raw.iter().all(|b| b" \t\n\r\x0b\x0c".contains(b)) {
             continue;
         }
-        let Ok(rec) = serde_json::from_slice::<Value>(raw) else {
+        let Ok(rec) = reader.parse(raw) else {
             break;
         };
         let Some(obj) = rec.as_object() else {
@@ -162,7 +166,9 @@ mod tests {
     fn pending_calls_are_those_after_the_last_user_record() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            pending_calls(&write_jsonl(dir.path(), &turn())),
+            pending_calls(&Source::named(
+                write_jsonl(dir.path(), &turn()).to_string_lossy()
+            )),
             set(&["t2", "t3"])
         );
     }
@@ -171,7 +177,9 @@ mod tests {
     fn a_finished_turn_has_none() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            pending_calls(&write_jsonl(dir.path(), &turn()[..3])),
+            pending_calls(&Source::named(
+                write_jsonl(dir.path(), &turn()[..3]).to_string_lossy()
+            )),
             set(&[])
         );
     }
@@ -186,12 +194,22 @@ mod tests {
             t[2].clone(),
             t[4].clone(),
         ];
-        assert_eq!(pending_calls(&write_jsonl(dir.path(), &big)), set(&["t2"]));
+        assert_eq!(
+            pending_calls(&Source::named(
+                write_jsonl(dir.path(), &big).to_string_lossy()
+            )),
+            set(&["t2"])
+        );
     }
 
     #[test]
     fn a_missing_file_has_none() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(pending_calls(&dir.path().join("gone.jsonl")), set(&[]));
+        assert_eq!(
+            pending_calls(&Source::named(
+                dir.path().join("gone.jsonl").to_string_lossy()
+            )),
+            set(&[])
+        );
     }
 }

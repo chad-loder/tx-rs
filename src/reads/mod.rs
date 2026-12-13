@@ -1,7 +1,8 @@
 //! File reads recovered from tool calls, whatever the mechanism.
 //!
-//! Read and the MCP read tools name their file in structured input. Shell
-//! tools do not, so [`shell_reads`] parses their command text.
+//! A harness's own reading tool and the MCP read tools name their file in
+//! structured input. Shell tools do not, so [`shell_reads`] parses their
+//! command text.
 //!
 //! Paths are resolved lexically: `~` expanded, made absolute
 //! against the call's directory, then normalized. A path holding `$`, a glob
@@ -20,6 +21,7 @@ use crate::encode;
 use crate::error::Result;
 use crate::filter::Filter;
 use crate::glob::path_regex;
+use crate::harness;
 use crate::paths::{Env, expand_user, join, normpath};
 use crate::record::is_space;
 
@@ -53,7 +55,7 @@ pub const MCP_READS: [&str; 5] = [
 ];
 
 /// Whether a JSON value counts as set: not null, false, zero, or empty.
-fn truthy(v: &Value) -> bool {
+pub(crate) fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -65,7 +67,7 @@ fn truthy(v: &Value) -> bool {
 }
 
 /// `args[key]` as [`encode::text`] writes it when [`truthy`], else empty.
-fn str_or_empty(args: &Map<String, Value>, key: &str) -> String {
+pub(crate) fn str_or_empty(args: &Map<String, Value>, key: &str) -> String {
     args.get(key)
         .filter(|v| truthy(v))
         .map(|v| encode::text(v).into_owned())
@@ -92,7 +94,7 @@ fn int(v: Option<&Value>) -> Option<i64> {
 }
 
 /// [`int`] of `v` when it is nonzero.
-fn nonzero(v: Option<&Value>) -> Option<i64> {
+pub(crate) fn nonzero(v: Option<&Value>) -> Option<i64> {
     int(v).filter(|&n| n != 0)
 }
 
@@ -114,28 +116,12 @@ pub fn reads_of(name: &str, args: &Value, cwd: Option<&str>, env: &impl Env) -> 
     let Some(obj) = args.as_object() else {
         return Vec::new();
     };
-    if name == "Read" {
-        let Some(path) = resolve(&str_or_empty(obj, "file_path"), cwd, env) else {
-            return Vec::new();
-        };
-        if let Some(pages) = obj.get("pages").filter(|v| truthy(v)) {
-            let via = format!("Read pages={}", encode::text(pages));
-            return vec![Read {
-                path,
-                start: None,
-                end: None,
-                via,
-            }];
-        }
-        let limit = nonzero(obj.get("limit"));
-        let start = nonzero(obj.get("offset")).or(limit.map(|_| 1));
-        let end = limit.map(|l| start.unwrap_or(1).saturating_add(l).saturating_sub(1));
-        return vec![Read {
-            path,
-            start,
-            end,
-            via: "Read".into(),
-        }];
+    let own = harness::ALL
+        .into_iter()
+        .find_map(|h| (h.tools.read)(name, obj));
+    if let Some(read) = own {
+        let path = resolve(&read.path, cwd, env);
+        return path.map(|path| Read { path, ..read }).into_iter().collect();
     }
     if name.starts_with("mcp__")
         && let Some(short) = name.rsplit("__").next().filter(|s| MCP_READS.contains(s))
@@ -144,7 +130,7 @@ pub fn reads_of(name: &str, args: &Value, cwd: Option<&str>, env: &impl Env) -> 
     }
     match crate::shell::shell(name) {
         Some(spec) => match spec.command_of(args) {
-            Some(cmd) => shell_reads(cmd, spec.cwd_of(args, cwd), env),
+            Some(cmd) => shell_reads(cmd, spec.cwd_of(args, cwd).as_deref(), env),
             None => Vec::new(),
         },
         None => Vec::new(),
@@ -296,6 +282,18 @@ mod tests {
             .map(|&(s, e)| read("/w/a.py", s, e, via))
             .collect();
         assert_eq!(got, want);
+    }
+
+    #[rstest]
+    #[case::range(json!({"Path": "/w/a.py", "StartLine": 10, "EndLine": 14}), Some(10), Some(14))]
+    #[case::whole(json!({"Path": "/w/a.py"}), None, None)]
+    fn antigravity_read_file(
+        #[case] args: Value,
+        #[case] start: Option<i64>,
+        #[case] end: Option<i64>,
+    ) {
+        let got = reads_of("read_file", &args, None, &env(&[]));
+        assert_eq!(got, [read("/w/a.py", start, end, "read_file")]);
     }
 
     #[test]

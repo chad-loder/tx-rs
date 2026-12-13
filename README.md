@@ -1,6 +1,6 @@
 # tx
 
-Search Claude Code session transcripts.
+Search Claude Code, Antigravity and Codex session transcripts.
 
 ```sh
 tx heard caddy                  # what I asked for
@@ -121,7 +121,7 @@ tx SUBCOMMAND [REGEX | FILE:LINE | [FILE:]LO-HI | PATH... | GLOB...] [options]
 |---|---|
 | `heard REGEX` | what the user typed, and files they attached (`--no-attachments` drops those) |
 | `said REGEX` | the agent's text and thinking |
-| `ran REGEX` | shell commands: Bash and MCP shell tools |
+| `ran REGEX` | shell commands: each agent's shell (`Bash`, `run_command`, `exec_command`) and MCP shell tools |
 | `called REGEX` | any tool call, by its input; `--tool GLOB` matches the tool name |
 | `when REGEX` | a per-day histogram of `heard` hits |
 
@@ -145,7 +145,7 @@ call.
 | | |
 |---|---|
 | `stats [PATH ...]` | per transcript: calls by tool, errors, wall time, tokens, files read; `--by tool\|file` |
-| `reads [GLOB ...]` | files read and their line ranges, by Read, MCP reads, or `cat`/`head`/`sed -n`/`grep` |
+| `reads [GLOB ...]` | files read and their line ranges, by `Read`, `read_file`, MCP reads, or `cat`/`head`/`sed -n`/`grep` |
 | `errors` | failed tool calls, with the input and the line naming the error |
 
 ### Narrow
@@ -159,12 +159,13 @@ Filter options repeat to add values; each has an `--exclude-` twin.
 | `--subagents` | also the agents a conversation dispatched |
 | `--cwd GLOB` | conversations started in or below a directory |
 | `--since`, `--until WHEN` | `2026-09-17`, `'2026-09-17 04:18'` (local time), or a duration back from now: `90s`, `1h30m`, `2d`; `--until +15m` counts from `--since` |
-| `--tool GLOB` | tool name, e.g. `Bash`, `'mcp__*'` |
+| `--tool GLOB` | tool name, e.g. `Bash`, `'mcp__*'`; `Bash` also names the other agents' shells, and `Read` their file readers |
 | `--VERB REGEX` | another pattern for that verb, ORed with the first; `--exclude-VERB` drops matches |
 | `-w` | whole words |
 | `-A`, `-B`, `-C N` | context, counted in turns |
 | `--from-line`, `--to-line N` | line bounds inside each transcript |
-| `--root DIR` | where to look; default `~/.claude/projects` |
+| `--harness NAME` | only this harness's transcripts: `claude`, `antigravity`, `codex`; default every harness |
+| `--root DIR` | where to look instead of each harness's own directories |
 
 ### Output
 
@@ -200,6 +201,47 @@ or pipe one search into another.
 | `TX_FORMAT` | default format: `plain`, `tsv`, `json` or `toon`; a format option wins |
 | `TX_WIDTH` | default `-W` |
 | `TX_JOBS` | scan threads; default the performance cores |
+
+### Harnesses
+
+`tx` searches every harness's transcripts at once: Claude Code's under
+`~/.claude/projects`, Google Antigravity's (the app, the IDE and the `agy`
+CLI) under `~/.gemini/antigravity*/brain`, and OpenAI Codex's under
+`~/.codex/sessions` and `~/.codex/archived_sessions` (or `$CODEX_HOME`). Every
+verb, filter and report reads them alike. An Antigravity conversation is cited
+as `<id>.jsonl:LINE`, a Codex thread by its `rollout-<time>-<id>.jsonl` file.
+
+```sh
+tx ran 'git push'                         # under every harness
+tx --harness antigravity heard caddy      # only Antigravity's conversations
+```
+
+`--harness` repeats to name several, and `tx files` shows by its path which
+harness a transcript is. A tool one harness has under another name is one tool:
+`--tool Bash` also selects Antigravity's `run_command` and Codex's
+`exec_command`, and `--tool Read` Antigravity's `read_file`. The kinds
+`tx records` names hold under every harness where it has them: a Codex
+thread's environment context is `environment`, a turn the user stopped
+`interrupted`. `--this-session` is the conversation `tx`
+runs in, whichever harness that is. `--cwd` matches an Antigravity conversation
+by the workspaces it was opened on; one started outside any workspace matches
+no `--cwd`; a Codex thread by the directory its first line records.
+
+Codex writes each message twice in a current thread; `tx` reads the one copy
+every thread has. An agent a thread spawned is a thread of its own beside its
+parent's: `--subagents` includes it, and `-s` with the parent's id selects both.
+A thread Codex has compressed (`.jsonl.zst`) is read, and cited under the name
+it had. Codex does not record whether a call succeeded. A command that failed
+is an error by its exit status, and so is a call Codex refused, could not parse
+or the user stopped, in any of the ways Codex 0.177 words those; a tool that
+failed in words of its own is not counted.
+
+Antigravity keeps a file attached to a prompt as a copy beside the
+conversation, named `media_<time>_<random>.<ext>`, not in the transcript.
+`heard` opens the copies whose type is text (`text/*`, JSON, XML, YAML and the
+like) and searches them as it does Claude Code's attached files;
+`--no-attachments` leaves them out. Images and other types are never opened:
+`cite` shows each as `[file TYPE PATH]`.
 
 ## Recipes
 

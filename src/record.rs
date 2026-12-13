@@ -134,6 +134,50 @@ pub fn body_attachment(rec: &Value) -> Cow<'_, str> {
     }
 }
 
+/// Each file a record's message points at whose type says it is text: its
+/// path and what it holds, when it can be read. Such a file was attached to
+/// the prompt and is kept outside the transcript.
+pub fn attached_text(rec: &Value) -> impl Iterator<Item = (&str, String)> {
+    let content = rec.get("message").and_then(|m| m.get("content"));
+    let blocks = content.and_then(Value::as_array).into_iter().flatten();
+    blocks.filter_map(|b| {
+        if b.get("type")?.as_str()? != "file" || !textual(b.get("media_type")?.as_str()?) {
+            return None;
+        }
+        let path = b.get("path")?.as_str()?;
+        let held = std::fs::read(path).ok()?;
+        Some((path, String::from_utf8_lossy(&held).into_owned()))
+    })
+}
+
+/// The `application/` media types that are text.
+const TEXT_FORMATS: [&str; 8] = [
+    "json",
+    "xml",
+    "javascript",
+    "typescript",
+    "yaml",
+    "x-yaml",
+    "toml",
+    "x-sh",
+];
+
+/// Whether a media type names text: `text/*`, or a format written as text.
+fn textual(media_type: &str) -> bool {
+    let essence = media_type.split(';').next().unwrap_or("").trim();
+    let essence = essence.to_ascii_lowercase();
+    match essence.split_once('/') {
+        Some(("text", _)) => true,
+        Some(("application", sub)) => {
+            TEXT_FORMATS.contains(&sub)
+                || ["+json", "+xml", "+yaml"]
+                    .iter()
+                    .any(|end| sub.ends_with(end))
+        }
+        _ => false,
+    }
+}
+
 /// Whether `rec` holds a file attached at the prompt, not one a harness event
 /// carries.
 #[must_use]
@@ -261,6 +305,19 @@ mod tests {
     #[case::missing(json!({}), "null")]
     fn body_attachment_of(#[case] rec: Value, #[case] want: &str) {
         assert_eq!(body_attachment(&rec), want);
+    }
+
+    #[rstest]
+    #[case("text/markdown", true)]
+    #[case("Text/X-Python; charset=utf-8", true)]
+    #[case("application/json", true)]
+    #[case("application/ld+json", true)]
+    #[case("image/svg+xml", false)]
+    #[case("image/png", false)]
+    #[case("application/pdf", false)]
+    #[case("", false)]
+    fn textual_media_types(#[case] media_type: &str, #[case] want: bool) {
+        assert_eq!(textual(media_type), want);
     }
 
     #[rstest]

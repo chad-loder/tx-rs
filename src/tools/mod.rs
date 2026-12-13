@@ -20,6 +20,7 @@ pub use self::report::Report;
 use crate::abbrev;
 use crate::clock;
 use crate::encode;
+use crate::harness::{self, Source};
 use crate::paths::Env;
 use crate::reads::{Read, reads_of};
 use crate::record::{is_space, result_text, truthy};
@@ -190,21 +191,36 @@ fn count(v: Option<&Value>) -> i64 {
     }
 }
 
+/// Each of [`TOKENS`] summed over `usage`, one entry per message; `None`
+/// when there is none.
+fn totals<'a>(usage: impl Iterator<Item = &'a Map<String, Value>>) -> Option<[i64; 4]> {
+    usage.fold(None, |sums, u| {
+        let mut sums: [i64; 4] = sums.unwrap_or_default();
+        for (sum, k) in sums.iter_mut().zip(TOKENS) {
+            *sum = sum.saturating_add(count(u.get(k)));
+        }
+        Some(sums)
+    })
+}
+
 impl Bounds<'_> {
     /// Every tool call in the transcript at `path` inside the bounds,
     /// results attached; an empty transcript when it cannot be read.
     #[must_use]
-    pub fn scan(&self, path: &str) -> Transcript {
+    pub fn scan(&self, source: &Source) -> Transcript {
+        let path = source.path.as_str();
         let mut t = Transcript {
             path: path.to_owned(),
             ..Transcript::default()
         };
-        let Ok(blob) = fs::read(path) else {
+        let Ok(blob) = source.read() else {
             return t;
         };
         let mut by_id: HashMap<String, usize> = HashMap::new();
         let mut usage: HashMap<String, Map<String, Value>> = HashMap::new();
-        let mut latest = Latest::default();
+        let harness = source.harness;
+        let reader = source.reader();
+        let mut latest = Latest::new(harness.lines.stamp);
         for (lineno, raw) in (1..).zip(blob.split(|&b| b == b'\n')) {
             if raw.is_empty() || (self.lo != 0 && lineno < self.lo) {
                 continue;
@@ -212,10 +228,10 @@ impl Bounds<'_> {
             if self.hi != 0 && lineno > self.hi {
                 break;
             }
-            if self.calls_only && memchr::memmem::find(raw, br#""tool_"#).is_none() {
+            if self.calls_only && !harness::holds(raw, harness.lines.tooling) {
                 continue;
             }
-            let Ok(Value::Object(rec)) = serde_json::from_slice::<Value>(raw) else {
+            let Ok(Value::Object(rec)) = reader.parse(raw) else {
                 continue;
             };
             let recorded = rec.get("timestamp").and_then(Value::as_str).unwrap_or("");
@@ -232,9 +248,8 @@ impl Bounds<'_> {
             let Some(Value::Object(msg)) = rec.get("message") else {
                 continue;
             };
-            if rec.get("type").and_then(Value::as_str) == Some("assistant")
-                && let Some(Value::Object(u)) = msg.get("usage")
-            {
+            // A harness may record a response's usage apart from its turn.
+            if let Some(Value::Object(u)) = msg.get("usage") {
                 let id = msg.get("id").filter(|v| truthy(v));
                 let key = id.map_or_else(|| lineno.to_string(), |v| encode::text(v).into_owned());
                 usage.insert(key, u.clone());
@@ -284,15 +299,7 @@ impl Bounds<'_> {
                 }
             }
         }
-        if !usage.is_empty() {
-            let mut sums = [0_i64; 4];
-            for u in usage.values() {
-                for (sum, k) in sums.iter_mut().zip(TOKENS) {
-                    *sum = sum.saturating_add(count(u.get(k)));
-                }
-            }
-            t.usage = Some(sums);
-        }
+        t.usage = totals(usage.values());
         t
     }
 
@@ -308,14 +315,14 @@ impl Bounds<'_> {
 
     /// Every transcript in `files` scanned on `jobs` threads, sorted by path.
     #[must_use]
-    pub fn scan_all(&self, files: &[String], jobs: usize) -> Vec<Transcript> {
+    pub fn scan_all(&self, files: &[Source], jobs: usize) -> Vec<Transcript> {
         let mut done: Vec<Transcript> = if jobs <= 1 || files.len() <= 1 {
             files.iter().map(|f| self.scan(f)).collect()
         } else {
             // Biggest first, so the largest transcript does not start last.
-            let mut order: Vec<(u64, &String)> = files
+            let mut order: Vec<(u64, &Source)> = files
                 .iter()
-                .map(|f| (fs::metadata(f).map_or(0, |m| m.len()), f))
+                .map(|f| (fs::metadata(&f.path).map_or(0, |m| m.len()), f))
                 .collect();
             order.sort_by_key(|&(n, _)| std::cmp::Reverse(n));
             let next = AtomicUsize::new(0);
@@ -512,7 +519,7 @@ mod tests {
         for l in lines {
             writeln!(f, "{l}").unwrap();
         }
-        let t = bounds().scan(f.path().to_str().unwrap());
+        let t = bounds().scan(&Source::named(f.path().to_str().unwrap()));
         (f, t)
     }
 
@@ -546,7 +553,7 @@ mod tests {
 
     #[test]
     fn a_call_that_never_ran_reads_nothing() {
-        assert_eq!(bounds().scan("/nonexistent").calls, []);
+        assert_eq!(bounds().scan(&Source::named("/nonexistent")).calls, []);
         let (_f, mut t) = transcript(&[
             call("t1", "m1", &json!({})),
             json!({"type": "user", "message": {"content": [
@@ -564,7 +571,7 @@ mod tests {
             end: None,
             via: "Read".into(),
         };
-        let mut c = bounds().scan("/nonexistent");
+        let mut c = bounds().scan(&Source::named("/nonexistent"));
         let mut one = Call {
             line: 1,
             time: String::new(),

@@ -3,7 +3,7 @@ name = "tx-rs"
 version = "0.1.2"
 edition = "2024"
 rust-version = "1.88"
-description = "Search Claude Code session transcripts"
+description = "Search Claude Code, Antigravity and Codex session transcripts"
 license = "MIT"
 repository = "https://github.com/chad-loder/tx-rs"
 readme = "README.md"
@@ -39,6 +39,9 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 libc = "0.2"
 # Safe wrappers for the F_GETPATH true-case lookup and the password database.
 nix = { version = "0.32.0", default-features = false, features = ["fs", "user"] }
+# Antigravity's lists of its conversations, for --cwd.
+prost = { version = "0.14.6", default-features = false, features = ["derive"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 assert_cmd = "2.2"

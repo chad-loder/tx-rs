@@ -79,10 +79,19 @@ impl<T, S: ?Sized> Filter<T, S> {
 
     /// Whether `subject` is selected.
     pub fn matches(&self, subject: &S) -> bool {
-        if !self.includes.is_empty() && !self.included(subject) {
-            return false;
-        }
-        !self.excludes.iter().any(|p| (self.test)(p, subject))
+        self.matches_any(&[subject])
+    }
+
+    /// Whether something known by each of `subjects` is selected: one of
+    /// them matches an include, or none were given, and none matches an
+    /// exclude.
+    pub fn matches_any(&self, subjects: &[&S]) -> bool {
+        let hit = |tests: &[T]| {
+            tests
+                .iter()
+                .any(|p| subjects.iter().any(|s| (self.test)(p, s)))
+        };
+        (self.includes.is_empty() || hit(&self.includes)) && !hit(&self.excludes)
     }
 }
 

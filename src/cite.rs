@@ -124,6 +124,17 @@ pub fn block(b: &Value) -> Cow<'_, str> {
         ),
         Some("tool_reference") => format!("[tool_reference {}]", text_of(get("tool_name"))),
         Some("image") => image(map),
+        // A file attached to the prompt and kept outside the transcript.
+        Some("file") if get("path").is_string() => format!(
+            "[file {} {}]",
+            text_of(get("media_type")),
+            text_of(get("path"))
+        ),
+        // A block that is only text under some other name, as a harness's
+        // harness blocks are: the name, then the text as written.
+        Some(name) if map.len() == 2 && get("text").is_string() => {
+            format!("[{name}]\n{}", text_of(get("text")))
+        }
         _ => {
             let name = text_of(t);
             let name = if name.is_empty() { "?" } else { &name };
@@ -174,6 +185,10 @@ mod tests {
     )]
     #[case::result_null(json!({"type": "tool_result", "tool_use_id": "t1", "content": null}), "[tool_result t1]\n")]
     #[case::reference(json!({"type": "tool_reference", "tool_name": "Grep"}), "[tool_reference Grep]")]
+    #[case::attached_file(
+        json!({"type": "file", "media_type": "text/markdown", "path": "/c/.user_uploaded/media_1_a.md"}),
+        "[file text/markdown /c/.user_uploaded/media_1_a.md]"
+    )]
     #[case::image(
         json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A".repeat(4096)}}),
         "[image image/png, 3 KB]"
@@ -181,6 +196,7 @@ mod tests {
     #[case::image_bogus(json!({"type": "image", "source": "bogus"}), "[image ?]")]
     #[case::document(json!({"type": "document", "title": "x"}), "[document]\n{\n  \"title\": \"x\"\n}")]
     #[case::mystery(json!({"type": "mystery"}), "[mystery]")]
+    #[case::named_text(json!({"type": "additional_metadata", "text": "a\nb"}), "[additional_metadata]\na\nb")]
     #[case::untyped(json!({"text": "no type"}), "[?]\n{\n  \"text\": \"no type\"\n}")]
     #[case::bare_string(json!("a bare string"), "a bare string")]
     #[case::number(json!(7), "7")]

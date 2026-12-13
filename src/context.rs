@@ -6,7 +6,6 @@
 //! and the tool calls that followed, not only more of the user's prose.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -20,6 +19,7 @@ use crate::cite;
 use crate::cli::args::Format;
 use crate::encode::{self, quote};
 use crate::error::{Error, Result};
+use crate::harness::{self, Root, Source};
 use crate::kinds::{self, Classifier};
 use crate::paths::{self, Env};
 use crate::record::{body_attachment, body_message, body_queued, result_text, truthy};
@@ -58,7 +58,7 @@ impl Style<'_> {
 pub type Names = HashMap<String, String>;
 
 /// Transcript paths by shown name.
-pub type Located = HashMap<String, String>;
+pub type Located = HashMap<String, Source>;
 
 /// One record as context: time, role, text and the tools it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,14 +275,17 @@ pub fn with_context(
     }
     let mut out = Vec::new();
     for (name, wanted) in want {
-        let Some(path) = paths.get(name) else {
+        let Some(source) = paths.get(name) else {
             continue;
         };
-        let Ok(blob) = fs::read(path) else { continue };
+        let Ok(blob) = source.read() else {
+            continue;
+        };
         let got: HashMap<u64, &[u8]> = numbered(&blob)
             .filter(|(i, _)| wanted.contains(i))
             .collect();
         let mine = &marks[name];
+        let reader = source.reader();
         let mut speaking: Vec<(Line, bool)> = Vec::new();
         for &i in &wanted {
             if let Some(&hit) = mine.get(&i) {
@@ -290,7 +293,7 @@ pub fn with_context(
                 continue;
             }
             let Some(raw) = got.get(&i) else { continue };
-            let Ok(rec) = serde_json::from_slice::<Value>(raw) else {
+            let Ok(rec) = reader.parse(raw) else {
                 continue;
             };
             let Some(s) = render_context(&rec, style, None, &format!("{name}:{i}"), None) else {
@@ -331,35 +334,36 @@ pub fn with_context(
 /// A path to a file, relative to the working directory or to a root, wins.
 /// Otherwise any transcript under the roots whose path ends in `name`, and
 /// then, for a bare `name`, any whose file name starts with it: short ids
-/// are what the grouped header and the footer print.
+/// are what the grouped header and the footer print. Both test the
+/// [`Source::logical`] path, the one a transcript is shown under.
 ///
 /// # Errors
 ///
 /// A root that is not a usable path.
 pub fn resolve_transcript(
     name: &str,
-    roots: &[String],
-    discover: &mut dyn FnMut() -> Result<Vec<String>>,
+    roots: &[Root],
+    discover: &mut dyn FnMut() -> Result<Vec<Source>>,
     env: &impl Env,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Source>> {
     let p = paths::expand_user(name, env);
     if let Ok(given) = paths::arg_path(name, env)
         && Path::new(&given).is_file()
     {
-        return Ok(vec![given]);
+        return Ok(vec![Source::named(given)]);
     }
     for r in roots {
-        let top = paths::arg_path(r, env)?;
+        let top = paths::arg_path(&r.path, env)?;
         let q = paths::join(&top, &p);
         if Path::new(&top).is_dir() && Path::new(&q).is_file() {
-            return Ok(vec![q]);
+            return Ok(vec![Source::under(r, q)]);
         }
     }
     let files = discover()?;
     let want = format!("/{}", paths::normpath(&p).trim_start_matches('/'));
-    let exact: Vec<String> = files
+    let exact: Vec<Source> = files
         .iter()
-        .filter(|f| paths::normpath(f).ends_with(&want))
+        .filter(|f| paths::normpath(&f.logical()).ends_with(&want))
         .cloned()
         .collect();
     if !exact.is_empty() || name.contains('/') {
@@ -367,23 +371,51 @@ pub fn resolve_transcript(
     }
     Ok(files
         .into_iter()
-        .filter(|f| f.rsplit('/').next().is_some_and(|b| b.starts_with(name)))
+        .filter(|f| {
+            let shown = f.logical();
+            shown
+                .rsplit('/')
+                .next()
+                .is_some_and(|b| b.starts_with(name))
+        })
         .collect())
 }
 
-/// The bytes of line `want` of the file at `path`, without its newline.
-fn line_of(path: &str, want: u64) -> Option<Vec<u8>> {
-    let blob = fs::read(path).ok()?;
+/// The bytes of line `want` of the transcript `source`, without its newline.
+fn line_of(source: &Source, want: u64) -> Option<Vec<u8>> {
+    let blob = source.read().ok()?;
     let (_, raw) = numbered(&blob).find(|&(i, _)| i == want)?;
     Some(raw.to_vec())
+}
+
+/// The record on line `want` of `source`, whose bytes are `raw`. A model
+/// turn that does not name its model takes the one the nearest line before
+/// it sets, where the harness sets a turn's model apart from the turn.
+fn record_at(source: &Source, want: u64, raw: &[u8]) -> serde_json::Result<Value> {
+    let reader = source.reader();
+    let mut rec = reader.parse(raw)?;
+    let turn = rec.get("type").and_then(Value::as_str) == Some("assistant");
+    let unnamed = rec.get("message").is_some_and(|m| m.get("model").is_none());
+    if let (true, true, Some(sets)) = (turn, unnamed, source.harness.lines.model) {
+        let blob = source.read().unwrap_or_default();
+        let before = numbered(&blob).take_while(|&(i, _)| i < want);
+        let set = before
+            .filter(|(_, line)| harness::holds(line, &[sets]))
+            .filter_map(|(_, line)| reader.parse(line).ok()?.get_mut("model").map(Value::take))
+            .last();
+        if let Some(model) = set {
+            rec["message"]["model"] = model;
+        }
+    }
+    Ok(rec)
 }
 
 /// `tx cite FILE:LINE`: one record whole, with `-B`/`-A` turns before it.
 pub struct Cite<'a, E: Env> {
     /// The roots transcripts are found under.
-    pub roots: &'a [String],
+    pub roots: &'a [Root],
     /// Every transcript under the roots, subagents included.
-    pub discover: &'a mut dyn FnMut() -> Result<Vec<String>>,
+    pub discover: &'a mut dyn FnMut() -> Result<Vec<Source>>,
     /// Environment, for `~` and relative paths.
     pub env: &'a E,
     /// Turns shown before the record.
@@ -409,7 +441,7 @@ impl<E: Env> Cite<'_, E> {
             )));
         }
         let cands = resolve_transcript(fname, self.roots, self.discover, self.env)?;
-        let path = match cands.as_slice() {
+        let source = match cands.as_slice() {
             [] => return Err(Error::usage(format!("no transcript matching {fname}"))),
             [one] => one,
             many => {
@@ -420,7 +452,7 @@ impl<E: Env> Cite<'_, E> {
             }
         };
         let want: u64 = lineno.parse().unwrap_or(u64::MAX);
-        let Some(raw) = (want > 0).then(|| line_of(path, want)).flatten() else {
+        let Some(raw) = (want > 0).then(|| line_of(source, want)).flatten() else {
             return Err(Error::usage(format!("{fname} has no line {want}")));
         };
         let w = |e: io::Error| Error::Io {
@@ -434,7 +466,7 @@ impl<E: Env> Cite<'_, E> {
                 want,
                 vec![String::new(), String::new(), "(cited)".into()],
             ));
-            let paths = HashMap::from([(fname.to_owned(), path.clone())]);
+            let paths = HashMap::from([(fname.to_owned(), source.clone())]);
             let around: Vec<Line> = with_context(
                 std::slice::from_ref(&hit),
                 self.before,
@@ -453,7 +485,7 @@ impl<E: Env> Cite<'_, E> {
             o.present(&around, out).map_err(w)?;
             writeln!(out).map_err(w)?;
         }
-        let rec: Value = serde_json::from_slice(&raw)
+        let rec = record_at(source, want, &raw)
             .map_err(|e| Error::usage(format!("{fname}:{want}: not a JSON record ({e})")))?;
         print_record(&rec, &self.style, out).map_err(w)?;
         Ok(0)
@@ -471,20 +503,18 @@ fn print_record(rec: &Value, style: &Style<'_>, out: &mut dyn Write) -> io::Resu
     if time.is_empty() {
         "-".clone_into(&mut time);
     }
-    let sidechain = rec
-        .get("isSidechain")
-        .map_or_else(|| "False".into(), |v| encode::text(v).into_owned());
-    let model = match rec.get("message") {
-        Some(Value::Object(m)) => m
-            .get("model")
-            .map_or_else(|| "-".into(), |v| encode::text(v).into_owned()),
-        _ => "-".into(),
-    };
-    writeln!(
-        out,
-        "── {}  {time}  sidechain={sidechain}  model={model}",
-        get("type")
-    )?;
+    // Said only where there is something to say: most records are no
+    // agent's side conversation, and only a model's turn has a model.
+    let mut header = format!("── {}  {time}", get("type"));
+    if rec.get("isSidechain").is_some_and(truthy) {
+        header.push_str("  sidechain");
+    }
+    let model = rec.get("message").and_then(|m| m.get("model"));
+    if let Some(model) = model.filter(|m| truthy(m)) {
+        header.push_str("  model=");
+        header.push_str(&encode::text(model));
+    }
+    writeln!(out, "{header}")?;
     let ty = rec.get("type").and_then(Value::as_str);
     if ty == Some("attachment") {
         let a = rec.get("attachment").filter(|v| truthy(v));
@@ -585,17 +615,6 @@ pub struct Span<'a> {
     pub style: Style<'a>,
 }
 
-/// The records before a span it parses: calls its results name, and the
-/// compaction chain a file read back in descends from. Exact pairs: a bare
-/// `file` token is in every Read result, the costliest records to parse.
-const BEFORE_SPAN: [&[u8]; 5] = [
-    br#""tool_use""#,
-    br#""isCompactSummary":true"#,
-    br#""isCompactSummary": true"#,
-    br#""type":"file""#,
-    br#""type": "file""#,
-];
-
 /// A span's bounds: `LO-HI`, or the whole file when a time bound narrows it.
 ///
 /// # Errors
@@ -631,26 +650,25 @@ impl Span<'_> {
     /// The rows of lines `lo` to `hi` of the transcript at `path`, shown as
     /// `base`.
     #[must_use]
-    pub fn rows(&self, path: &str, base: &str, lo: u64, hi: u64) -> Vec<Line> {
-        let Ok(blob) = fs::read(path) else {
+    pub fn rows(&self, source: &Source, base: &str, lo: u64, hi: u64) -> Vec<Line> {
+        let Ok(blob) = source.read() else {
             return Vec::new();
         };
         let schema = &crate::render::SPAN;
         let mut rows = Vec::new();
         let mut names: HashMap<String, String> = HashMap::new();
         let mut kind_of = Classifier::new();
+        let harness = source.harness;
+        let reader = source.reader();
         for (i, raw) in numbered(&blob) {
             if i > hi {
                 break;
             }
-            if i < lo
-                && !BEFORE_SPAN
-                    .iter()
-                    .any(|m| memchr::memmem::find(raw, m).is_some())
-            {
+            // Before the span, only the records that name its calls.
+            if i < lo && !harness::holds(raw, harness.lines.before_span) {
                 continue;
             }
-            let Ok(rec) = serde_json::from_slice::<Value>(raw) else {
+            let Ok(rec) = reader.parse(raw) else {
                 continue;
             };
             if !rec.is_object() {
@@ -707,10 +725,11 @@ impl Span<'_> {
 
 /// Shown names to paths, the inverse of [`search::labels`].
 #[must_use]
-pub fn label_paths(files: &[String]) -> Located {
-    search::labels(files)
-        .into_iter()
-        .map(|(p, l)| (l, p))
+pub fn label_paths(files: &[Source]) -> Located {
+    let labels = search::labels(files);
+    files
+        .iter()
+        .map(|f| (labels[&f.path].clone(), f.clone()))
         .collect()
 }
 
@@ -719,6 +738,39 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_turn_takes_the_model_the_line_before_it_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-2026-12-12T21-29-43-7ead.jsonl");
+        let context = |model: &str| {
+            format!(
+                r#"{{"timestamp":"t","type":"turn_context","payload":{{"cwd":"/w","model":"{model}"}}}}"#
+            )
+        };
+        let said = r#"{"timestamp":"t","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"\"type\":\"turn_context\""}]}}"#;
+        let asked = r#"{"timestamp":"t","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}"#;
+        let lines = [
+            r#"{"timestamp":"t","type":"session_meta","payload":{"id":"7ead","cwd":"/w"}}"#
+                .to_owned(),
+            said.to_owned(),
+            context("one"),
+            said.to_owned(),
+            asked.to_owned(),
+            context("two"),
+            said.to_owned(),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let source = Source::named(path.to_string_lossy());
+        let model = |line: u64| {
+            let raw = line_of(&source, line).unwrap();
+            record_at(&source, line, &raw).unwrap()["message"]["model"].clone()
+        };
+        assert_eq!(model(2), Value::Null);
+        assert_eq!(model(4), "one");
+        assert_eq!(model(5), Value::Null);
+        assert_eq!(model(7), "two");
+    }
 
     fn style(format: Format) -> Style<'static> {
         static UTC: TimeZone = TimeZone::UTC;

@@ -1,12 +1,13 @@
 usage: tx SUBCOMMAND [REGEX | FILE:LINE | [FILE:]LO-HI | PATH... | GLOB...] [options]
 
-Search Claude Code session transcripts.
+Search Claude Code, Antigravity and Codex session transcripts.
 
 SELECT what to search
   heard     what the user told the agent: the user's prose and attached
             files; --no-attachments leaves the files out
   said      what the agent said: its text and thinking
-  ran       shell command text: Bash and MCP shell tools
+  ran       shell command text: each agent's shell (Bash, run_command,
+            exec_command) and MCP shell tools
   called    any tool call, by its input; --tool matches the tool's name
   when      date histogram
 
@@ -24,7 +25,7 @@ READ what to print
 COUNT what the tools did
   stats [PATH ...]    per transcript: calls by tool, errors, time, tokens,
                       files read. --by tool|file groups across transcripts
-  reads [GLOB ...]    files read, with line ranges, by Read, MCP reads or
+  reads [GLOB ...]    files read, with line ranges, by Read, read_file, MCP reads or
                       shell cat/head/sed/grep. --exclude-path GLOB
   errors              failed tool calls: input and the line naming the error
 
@@ -34,10 +35,14 @@ NARROW  Options repeat to add values; each --exclude-X removes what it matches.
   --cwd GLOB      conversations started in or below a directory, e.g. ~/dev/app
   --since/--until WHEN   2026-09-17, '2026-09-17 04:18' (local), or a duration
                   back from now: 90s, 1h30m, 2d. --until +15m is relative to --since
-  --tool GLOB     tool name, e.g. Bash, 'mcp__*'
+  --tool GLOB     tool name, e.g. Bash, 'mcp__*'. Bash also names the other
+                  agents' shells, and Read their file readers
   --VERB REGEX    another pattern for heard/said/ran/called, ORed with the first
   -w              whole words         -A/-B/-C N   context, in turns
-  --root DIR      default ~/.claude/projects
+  --harness NAME  only this harness's transcripts: claude, antigravity,
+                  codex; default every harness. `tx files` shows by its
+                  path which harness a transcript is
+  --root DIR      where to look instead of each harness's own directories
   --from-line/--to-line N   transcript line bounds; dates go to --since/--until
 
 NOTES

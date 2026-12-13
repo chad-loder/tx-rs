@@ -10,6 +10,7 @@ use memchr::{memchr, memchr_iter, memrchr};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::harness::{self, Harness};
 
 /// Case-insensitive ASCII literals, at least one of which is in every line
 /// that can match.
@@ -36,6 +37,35 @@ impl Prefilter {
 
     fn find(&self, hay: &[u8]) -> Option<usize> {
         self.0.find(hay).map(|m| m.start())
+    }
+}
+
+/// One scan's prefilter for each harness: what marks a line that can match
+/// differs from one harness's lines to another's.
+#[derive(Debug, Default)]
+pub struct Prefilters(Vec<(&'static str, Prefilter)>);
+
+impl Prefilters {
+    /// The prefilter over what `literals` gives for each harness; none for
+    /// a harness it gives `None` or nothing, whose every line is read.
+    ///
+    /// # Errors
+    ///
+    /// Literals too many or too long for the automaton.
+    pub fn new(literals: impl Fn(&'static Harness) -> Option<Vec<Vec<u8>>>) -> Result<Self> {
+        let mut each = Vec::new();
+        for h in harness::ALL {
+            let own = Prefilter::new(&literals(h).unwrap_or_default())?;
+            each.extend(own.map(|pre| (h.name, pre)));
+        }
+        Ok(Self(each))
+    }
+
+    /// The prefilter for `harness`'s lines.
+    #[must_use]
+    pub fn of(&self, harness: &Harness) -> Option<&Prefilter> {
+        let own = self.0.iter().find(|(name, _)| *name == harness.name);
+        own.map(|(_, pre)| pre)
     }
 }
 
@@ -98,28 +128,37 @@ pub fn candidates<'a>(
     }))
 }
 
-/// A record's own time, as Claude Code writes the key. Inside a string the
-/// quotes are escaped, so text that quotes a record never matches.
-const STAMP: &[u8] = br#""timestamp":""#;
-
 /// The latest record time read so far in one transcript: the time a record
 /// without its own takes. A transcript is only appended to, so no record was
 /// written before any time above it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Latest {
+    stamp: &'static [u8],
     pos: usize,
     key: String,
     ts: String,
 }
 
 impl Latest {
+    /// No time read yet, in a transcript whose raw lines hold a record's
+    /// time after `stamp` (see [`crate::harness::Lines::stamp`]).
+    #[must_use]
+    pub fn new(stamp: &'static [u8]) -> Self {
+        Self {
+            stamp,
+            pos: 0,
+            key: String::new(),
+            ts: String::new(),
+        }
+    }
+
     /// The latest time in `blob` before offset `at`, empty when there is none.
     /// Reads on from where the last call stopped, so `at` must not decrease
     /// across calls on one blob.
     pub fn before(&mut self, blob: &[u8], at: usize) -> &str {
         let span = &blob[self.pos.min(at)..at];
-        for i in memchr::memmem::find_iter(span, STAMP) {
-            let rest = &span[i + STAMP.len()..];
+        for i in memchr::memmem::find_iter(span, self.stamp) {
+            let rest = &span[i + self.stamp.len()..];
             let Some(end) = memchr(b'"', rest) else {
                 continue;
             };
@@ -223,7 +262,7 @@ mod tests {
                 .map(|l| l.len() + 1)
                 .sum()
         };
-        let mut latest = Latest::default();
+        let mut latest = Latest::new(br#""timestamp":""#);
         assert_eq!(latest.before(blob, 0), "");
         assert_eq!(latest.before(blob, at(2)), "2026-12-10T07:00:05.000Z");
         assert_eq!(latest.before(blob, at(3)), "2026-12-10T07:00:05.000Z");

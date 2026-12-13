@@ -13,9 +13,10 @@ use crate::encode;
 use crate::error::Result;
 use crate::filter::Filter;
 use crate::fnmatch;
+use crate::harness;
 use crate::pattern::Patterns;
 use crate::record::{
-    body_attachment, body_message, body_queued, is_user_attachment, sender, truthy,
+    attached_text, body_attachment, body_message, body_queued, is_user_attachment, sender, truthy,
 };
 use crate::shell;
 
@@ -36,7 +37,32 @@ pub struct Hit {
 /// A case-insensitive name filter: `--tool`, and `records KIND`.
 pub type NameFilter = Filter<Regex, str>;
 
-/// `--tool`/`--exclude-tool` globs, matched case-insensitively.
+/// `--tool`/`--exclude-tool` globs, matched case-insensitively. A glob
+/// that names one harness's shell names every harness's, and so with their
+/// file readers: see [`harness::alike`].
+///
+/// # Errors
+///
+/// A glob too large to compile.
+pub fn tool_filter<I, E>(globs: I, excludes: E) -> Result<NameFilter>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+    E: IntoIterator,
+    E::Item: AsRef<str>,
+{
+    Filter::new(
+        globs,
+        excludes,
+        |g| fnmatch::compile(&g.to_lowercase()),
+        |rx: &Regex, name: &str| {
+            let named = |name: &str| rx.is_match(&name.to_lowercase());
+            named(name) || harness::alike(name).into_iter().any(named)
+        },
+    )
+}
+
+/// Globs over a name, matched case-insensitively.
 ///
 /// # Errors
 ///
@@ -149,9 +175,7 @@ fn heard(rec: &Value, q: &Query) -> Vec<Hit> {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("?");
-            let label = Path::new(name)
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let label = file_name(name);
             return vec![Hit {
                 role: "file".into(),
                 text: body.into_owned(),
@@ -165,14 +189,32 @@ fn heard(rec: &Value, q: &Query) -> Vec<Hit> {
         }
         _ => return Vec::new(),
     };
-    match text {
+    let mut hits = match text {
         Some(t) if sender(&t) == "user" && q.patterns.keeps(&t) => vec![Hit {
             role: "user".into(),
             text: t.into_owned(),
             ..Hit::default()
         }],
         _ => Vec::new(),
+    };
+    // Files a prompt points at, kept outside the transcript.
+    if q.attachments {
+        let kept = attached_text(rec).filter(|(_, held)| q.patterns.keeps(held));
+        hits.extend(kept.map(|(path, held)| Hit {
+            role: "file".into(),
+            text: held,
+            label: file_name(path),
+            ..Hit::default()
+        }));
     }
+    hits
+}
+
+/// The last part of a path.
+fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
 fn said(rec: &Value, q: &Query) -> Vec<Hit> {
@@ -303,6 +345,25 @@ mod tests {
         let hits = Verb::Called.hits(&rec, &all());
         assert_eq!(hits[0].role, "edit");
         assert_eq!(hits[0].text, r#"{"file_path": "café.py", "n": 1}"#);
+    }
+
+    #[rstest::rstest]
+    #[case::its_own(&["Bash"], &[], "Bash", true)]
+    #[case::a_shell_elsewhere(&["Bash"], &[], "exec_command", true)]
+    #[case::and_back(&["run_command"], &[], "Bash", true)]
+    #[case::a_reader_elsewhere(&["read"], &[], "read_file", true)]
+    #[case::by_glob(&["exec*"], &[], "run_command", true)]
+    #[case::excluded_alike(&[], &["bash"], "exec_command", false)]
+    #[case::no_shell(&["Bash"], &[], "Read", false)]
+    #[case::an_mcp_shell_is_its_own(&["Bash"], &[], "mcp__lean-ctx__ctx_shell", false)]
+    #[case::any_other(&["Grep"], &[], "Grep", true)]
+    fn a_tool_filter_names_what_each_harness_calls_a_tool(
+        #[case] globs: &[&str],
+        #[case] excludes: &[&str],
+        #[case] tool: &str,
+        #[case] want: bool,
+    ) {
+        assert_eq!(tool_filter(globs, excludes).unwrap().matches(tool), want);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Ad-hoc search over Claude Code session transcripts.
+//! Ad-hoc search over coding agents' session transcripts: Claude Code's,
+//! and those of each other agent in [`harness`].
 //!
 //! [`run`] is the whole program; `main` only calls it. The modules are public
 //! so tests and benches reach the same code the binary runs.
@@ -22,6 +23,7 @@ pub mod error;
 pub mod filter;
 pub mod fnmatch;
 pub mod glob;
+pub mod harness;
 pub mod kinds;
 pub mod paths;
 pub mod pattern;
