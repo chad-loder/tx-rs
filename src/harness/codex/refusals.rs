@@ -273,7 +273,32 @@ fn opens(openings: &[&str], text: &str) -> bool {
 
 /// Whether the text of an output says its call failed.
 pub(super) fn failed(text: &str) -> bool {
-    opens(OPENINGS, text) || text == "denied" || stopped(text) || exited(text)
+    opens(OPENINGS, text)
+        || text == "denied"
+        || stopped(text)
+        || exited(text)
+        || reported(text).is_some_and(|status| status != 0)
+        || timed(text).is_some_and(mcp_failed)
+}
+
+/// The status in an output that is JSON holding one, as a string:
+/// `{"output": …, "metadata": {"exit_code": N, …}}`. `shell` and
+/// `apply_patch` answered so until May 2026.
+pub(super) fn reported(text: &str) -> Option<i64> {
+    if !text.starts_with("{\"output\":") {
+        return None;
+    }
+    let said: serde_json::Value = serde_json::from_str(text).ok()?;
+    said.get("metadata")?.get("exit_code")?.as_i64()
+}
+
+/// What an MCP call returned, when its output is one text that opens with
+/// its timing: `Wall time: N seconds`, `Output:`, then the rest.
+fn timed(text: &str) -> Option<&str> {
+    let (time, rest) = text.strip_prefix("Wall time: ")?.split_once('\n')?;
+    time.ends_with(" seconds")
+        .then(|| rest.strip_prefix("Output:\n"))
+        .flatten()
 }
 
 /// Whether `text` opens with a status that is not zero. `apply_patch` and
@@ -331,6 +356,20 @@ mod tests {
     )]
     #[case::exited("Exit code: 1\nWall time: 0 seconds\nOutput:\nno", true)]
     #[case::said_later("ok\nunsupported call: x", false)]
+    #[case::reported(
+        r#"{"output":"no","metadata":{"exit_code":1,"duration_seconds":0.1}}"#,
+        true
+    )]
+    #[case::reported_fine(
+        r#"{"output":"ok","metadata":{"exit_code":0,"duration_seconds":0.1}}"#,
+        false
+    )]
+    #[case::json_of_its_own(r#"{"output":"x","exit_code":1}"#, false)]
+    #[case::mcp_as_text(
+        "Wall time: 0.0100 seconds\nOutput:\nuser rejected MCP tool call",
+        true
+    )]
+    #[case::mcp_as_text_fine("Wall time: 0.0100 seconds\nOutput:\n3 issues found", false)]
     #[case::before_every_opening("AAA", false)]
     #[case::empty("", false)]
     fn an_output_fails_in_codexs_own_words(#[case] text: &str, #[case] want: bool) {

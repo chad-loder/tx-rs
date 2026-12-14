@@ -1,8 +1,9 @@
 # tx
 
 Search what you and your coding agents said and did, across every past
-session. **Nothing to set up or keep current:** `tx` reads the transcripts
-Claude Code, Antigravity and Codex already write.
+session. **No setup or maintenance required. Use it the way you'd use
+`grep`.** `tx` reads the transcripts Claude Code, Antigravity and Codex already
+write.
 
 ```sh
 tx heard caddy                  # what I asked for

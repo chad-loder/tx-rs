@@ -79,6 +79,13 @@ fn added(kind: &str) -> &str {
     known.map_or(kind, |(_, ours)| ours)
 }
 
+/// tx's name for the AGENTS.md files Codex puts before the model as the
+/// user, and how that text opens.
+const AGENTS_MD: &str = "user_instructions";
+const AGENTS_MD_OPENS: &str = "# AGENTS.md instructions for ";
+/// The tools whose command is an argument list.
+const SHELL_NAMES: [&str; 2] = ["shell", "container.exec"];
+
 /// The namespace of a tool that has none.
 const NO_NAMESPACE: &str = "functions";
 
@@ -120,7 +127,12 @@ pub static HARNESS: Harness = Harness {
         folders: None,
     },
     tools: Tools {
-        shells: &[("exec_command", &EXEC_COMMAND)],
+        shells: &[
+            ("exec_command", &EXEC_COMMAND),
+            ("shell_command", &SHELL_COMMAND),
+            ("shell", &SHELL),
+            ("container.exec", &SHELL),
+        ],
         readers: &[],
         read: |_, _| None,
     },
@@ -140,6 +152,7 @@ pub static HARNESS: Harness = Harness {
             "a message or call again, as the interface showed it",
         ),
         ("token_count", "the thread's running token totals"),
+        (AGENTS_MD, "the AGENTS.md files put before the model"),
         ("token_usage_record", "one response's token counts"),
     ],
     opening,
@@ -162,6 +175,29 @@ pub static EXEC_COMMAND: Shell = Shell {
             header.find_map(|line| status_after(line, "Process exited with code "))?;
         (after == "\n").then_some(status)
     },
+    syntax: Syntax::Native,
+};
+
+/// `shell_command`, the shell of a thread from late 2025 until Codex kept
+/// only `exec_command` (August 2026). Its output opens with its status.
+pub static SHELL_COMMAND: Shell = Shell {
+    command: "command",
+    cwd: Some("workdir"),
+    exit: |text| {
+        let (status, after) = status_after(text, "Exit code: ")?;
+        after.starts_with('\n').then_some(status)
+    },
+    syntax: Syntax::Native,
+};
+
+/// `shell`, and `container.exec` which is the same tool: the shell before
+/// `shell_command`, kept for some models until May 2026. Its command is an
+/// argument list, which is read as one string, and its output is JSON
+/// that holds the status.
+pub static SHELL: Shell = Shell {
+    command: "command",
+    cwd: Some("workdir"),
+    exit: refusals::reported,
     syntax: Syntax::Native,
 };
 
@@ -212,7 +248,16 @@ fn opening(path: &LocalPath) -> Opening {
 /// agent in its tree descends from, then the one that spawned it. None for
 /// a thread the user started.
 fn above(meta: &Map<String, Value>) -> Vec<String> {
-    let parent = text(meta, "parent_thread_id");
+    // Before a thread named its parent at the top (May 2026), only what
+    // it says of its origin did.
+    let spawned = meta
+        .get("source")
+        .and_then(|source| source.pointer("/subagent/thread_spawn/parent_thread_id"))
+        .and_then(Value::as_str);
+    let parent = match text(meta, "parent_thread_id") {
+        "" => spawned.unwrap_or_default(),
+        named => named,
+    };
     if parent.is_empty() {
         return Vec::new();
     }
@@ -331,7 +376,7 @@ fn prompt(item: &mut Map<String, Value>, typed: bool) -> Vec<Value> {
                     Some(kind) if !kind.starts_with(USERS) => kind,
                     _ if text.starts_with("<image ") || text == "</image>" => "image_label",
                     Some(_) => "text",
-                    None if typed => tag(text).unwrap_or("text"),
+                    None if typed => marked(text).unwrap_or("text"),
                     None => "developer",
                 };
                 shape::added(added(ty), text)
@@ -341,10 +386,24 @@ fn prompt(item: &mut Map<String, Value>, typed: bool) -> Vec<Value> {
         .collect()
 }
 
+/// The kind of what `text` is when it opens as something the harness
+/// adds: all there is to know it by in a thread that states no kinds, as
+/// none did before August 2026.
+fn marked(text: &str) -> Option<&str> {
+    if text.starts_with(AGENTS_MD_OPENS) {
+        return Some(AGENTS_MD);
+    }
+    tag(text)
+}
+
 /// The name in the `<name>` that `text` opens with: how the harness marks
-/// what it adds to a conversation.
+/// what it adds to a conversation. Attributes are no part of the name.
 fn tag(text: &str) -> Option<&str> {
     let (name, _) = text.strip_prefix('<')?.split_once('>')?;
+    let name = match name.split_once(' ') {
+        Some((name, attributes)) if attributes.contains('=') => name,
+        _ => name,
+    };
     let named = !name.is_empty()
         && name
             .bytes()
@@ -378,7 +437,31 @@ fn call(tool: &str, item: &mut Map<String, Value>) -> Value {
             rest.into()
         }
     };
+    let input = if SHELL_NAMES.contains(&name.as_str()) {
+        one_command(input)
+    } else {
+        input
+    };
     shape::tool_use(id, name, input)
+}
+
+/// `input` with a `command` that is an argument list made the one string
+/// a shell command is everywhere else: the script, when the list is a
+/// shell told to run one (`["bash", "-lc", SCRIPT]`,
+/// `["powershell.exe", "-Command", SCRIPT]`), else its words.
+fn one_command(mut input: Value) -> Value {
+    let Some(Value::Array(words)) = input.get("command") else {
+        return input;
+    };
+    let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+    let command = match words[..] {
+        [_, "-lc" | "-c" | "-Command", script] | [_, "-NoProfile", "-Command", script] => {
+            script.to_owned()
+        }
+        _ => words.join(" "),
+    };
+    input["command"] = command.into();
+    input
 }
 
 /// One response's tokens as a message's usage, in the counts tx sums:
@@ -569,6 +652,17 @@ pub(crate) mod tests {
     #[case::tagged("user", "<environment_context>\n</environment_context>", "environment")]
     #[case::spaced("user", "<permissions instructions>x", "permissions instructions")]
     #[case::developer("developer", "be brief", "developer")]
+    #[case::agents_md(
+        "user",
+        "# AGENTS.md instructions for /srv/work\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>",
+        AGENTS_MD
+    )]
+    #[case::with_attributes(
+        "user",
+        "<hook_prompt hook_run_id=\"h1\">stop</hook_prompt>",
+        "hook_prompt"
+    )]
+    #[case::typed_heading("user", "# AGENTS.md is missing a section", "text")]
     fn an_older_thread_tells_them_apart_by_tag(
         #[case] role: &str,
         #[case] text: &str,
@@ -730,6 +824,62 @@ pub(crate) mod tests {
         );
     }
 
+    /// The command and status tx reads from a call of `name` given
+    /// `arguments`, answered by `output`.
+    fn ran(name: &str, arguments: &Value, output: &str) -> (Option<String>, Option<i64>) {
+        let call = read(&item(
+            &json!({"type": "function_call", "name": name, "call_id": "c",
+            "arguments": arguments.to_string()}),
+        ));
+        let block = &call["message"]["content"][0];
+        let shell = crate::shell::shell(block["name"].as_str().unwrap()).unwrap();
+        let command = shell.command_of(&block["input"]).map(str::to_owned);
+        (command, (shell.exit)(output))
+    }
+
+    #[rstest::rstest]
+    #[case::shell_command(
+        "shell_command",
+        json!({"command": "cargo test", "workdir": "/srv/work"}),
+        "Exit code: 101\nWall time: 2 seconds\nOutput:\nfailed",
+        "cargo test",
+        Some(101)
+    )]
+    #[case::a_script(
+        "shell",
+        json!({"command": ["bash", "-lc", "ls | wc -l"], "timeout_ms": 1000}),
+        r#"{"output":"3\n","metadata":{"exit_code":0,"duration_seconds":0.1}}"#,
+        "ls | wc -l",
+        Some(0)
+    )]
+    #[case::a_powershell_script(
+        "shell",
+        json!({"command": ["powershell.exe", "-NoProfile", "-Command", "gc a.rs"]}),
+        r#"{"output":"x","metadata":{"exit_code":0,"duration_seconds":0.1}}"#,
+        "gc a.rs",
+        Some(0)
+    )]
+    #[case::an_argument_list(
+        "container.exec",
+        json!({"command": ["git", "status"]}),
+        r#"{"output":"fatal","metadata":{"exit_code":128,"duration_seconds":0.0}}"#,
+        "git status",
+        Some(128)
+    )]
+    #[case::refused("shell", json!({"command": ["ls"]}), "exec command rejected by user", "ls", None)]
+    fn an_older_shell_is_a_shell(
+        #[case] name: &str,
+        #[case] arguments: Value,
+        #[case] output: &str,
+        #[case] command: &str,
+        #[case] status: Option<i64>,
+    ) {
+        assert_eq!(
+            ran(name, &arguments, output),
+            (Some(command.to_owned()), status)
+        );
+    }
+
     #[test]
     fn a_turn_is_where_its_thread_started() {
         let rollout = Rollout {
@@ -752,6 +902,11 @@ pub(crate) mod tests {
         json!({"id": "b", "session_id": "t", "parent_thread_id": "a"}),
         &["t", "a"]
     )]
+    #[case::spawned_before_it_said_so_at_the_top(
+        json!({"id": "a", "source": {"subagent": {"thread_spawn": {"parent_thread_id": "t", "depth": 1}}}}),
+        &["t"]
+    )]
+    #[case::a_review(json!({"id": "r", "source": {"subagent": "review"}}), &[])]
     fn an_agents_thread_names_those_above_it(#[case] meta: Value, #[case] want: &[&str]) {
         let Value::Object(meta) = meta else {
             unreachable!()

@@ -159,7 +159,7 @@ mod tests {
     use super::*;
     use crate::harness::antigravity::RUN_COMMAND;
     use crate::harness::claude::{BASH, POWERSHELL};
-    use crate::harness::codex::EXEC_COMMAND;
+    use crate::harness::codex::{EXEC_COMMAND, SHELL, SHELL_COMMAND};
     use crate::paths::tests::rec;
 
     #[rstest]
@@ -173,7 +173,9 @@ mod tests {
     #[case("bash", None)]
     #[case("Read", None)]
     #[case("mcp__lean-ctx__ctx_read", None)]
-    #[case::the_suffix_rule_is_for_mcp_names_only("shell", None)]
+    #[case::the_suffix_rule_is_for_mcp_names_only("ctx_shell", None)]
+    #[case::codexs_older_shells("shell", Some(&SHELL))]
+    #[case("shell_command", Some(&SHELL_COMMAND))]
     fn shell_by_name(#[case] name: &str, #[case] want: Option<&'static Shell>) {
         let got = shell(name);
         assert!(
