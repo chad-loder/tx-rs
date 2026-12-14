@@ -13,6 +13,11 @@ permissions: {}
 concurrency:
   group: winget-audit
 
+env:
+  # Kept here, not in a repository variable: a wrong name reads as "not in
+  # winget" and passes, so changing it needs a reviewed commit.
+  WINGET_PACKAGE: ChadLoder.tx
+
 jobs:
   audit:
     name: Compare winget with the signed releases
@@ -25,17 +30,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/release.yml
-          MANIFESTS: repos/microsoft/winget-pkgs/contents/manifests/c/ChadLoder/tx
         run: |
           fail() { echo "::error::$1"; exit 1; }
-          if ! versions=$(gh api "$MANIFESTS" --jq '.[].name' 2> api.err); then
+          first=${WINGET_PACKAGE:0:1}
+          manifests="repos/microsoft/winget-pkgs/contents/manifests/${first,,}/${WINGET_PACKAGE//.//}"
+          if ! versions=$(gh api "$manifests" --jq '.[].name' 2> api.err); then
             grep -q 'HTTP 404' api.err || { cat api.err; exit 1; }
-            echo "::notice::ChadLoder.tx is not in winget"
+            echo "::notice::$WINGET_PACKAGE is not in winget"
             exit 0
           fi
           for version in $versions; do
             [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected entry $version"
-            gh api "$MANIFESTS/$version/ChadLoder.tx.installer.yaml" \
+            gh api "$manifests/$version/$WINGET_PACKAGE.installer.yaml" \
               -H 'Accept: application/vnd.github.raw' > manifest.yaml
             # A dependency installs another package beside the signed archive.
             [[ $(yq '[.. | select(tag == "!!map") | select(has("Dependencies"))] | length' manifest.yaml) == 0 ]] \
@@ -43,7 +49,7 @@ jobs:
             installers=$(yq -r '.Installers[] | .InstallerUrl + " " + .InstallerSha256' manifest.yaml)
             [[ -n $installers ]] || fail "$version lists no installers"
             while read -r url sha; do
-              prefix="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/tx-v$version-"
+              prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$version/"
               [[ $url == "$prefix"*.zip ]] || fail "$version installs $url"
               curl -fsSL --proto '=https' -o archive.zip "$url"
               echo "${sha,,}  archive.zip" | sha256sum --check --quiet || fail "$version: wrong hash for $url"

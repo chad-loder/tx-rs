@@ -17,6 +17,9 @@ env:
   SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/release.yml
   # Every mise download must match the URL and checksum in mise.lock.
   MISE_LOCKED: "1"
+  MISE_VERSION: 2026.12.2
+  CRATE: tx-rs
+  HOMEBREW_TAP: ${{ github.repository_owner }}/homebrew-tap
   IS_RELEASE: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
 
 jobs:
@@ -43,7 +46,7 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.12.2
+          version: ${{ env.MISE_VERSION }}
           cache: false
       - name: Require the tag to match the manifest version
         if: env.IS_RELEASE == 'true'
@@ -98,7 +101,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.12.2
+          version: ${{ env.MISE_VERSION }}
           cache: false
       - run: rustup target add "$TARGET"
       - run: cargo auditable build --release --locked --target "$TARGET"
@@ -207,7 +210,7 @@ jobs:
     timeout-minutes: 20
     environment:
       name: crates-io
-      url: https://crates.io/crates/tx-rs
+      url: https://crates.io/crates/${{ env.CRATE }}
     permissions:
       contents: read
       id-token: write # crates.io trusted publishing
@@ -231,7 +234,7 @@ jobs:
           path: src
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.12.2
+          version: ${{ env.MISE_VERSION }}
           cache: false
           working_directory: src
       # `cargo publish` packages the source again, so the upload must match
@@ -266,9 +269,9 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          file="tx-rs-${TAG#v}.crate"
+          file="$CRATE-${TAG#v}.crate"
           for _ in 1 2 3 4 5 6; do
-            curl -fsSL -o "dist/$file" "https://static.crates.io/crates/tx-rs/$file" && break
+            curl -fsSL -o "dist/$file" "https://static.crates.io/crates/$CRATE/$file" && break
             sleep 20
           done
           test -s "dist/$file"
@@ -309,7 +312,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: homebrew
-      url: https://github.com/chad-loder/homebrew-tap
+      url: https://github.com/${{ env.HOMEBREW_TAP }}
     permissions:
       contents: read
     steps:
@@ -383,7 +386,7 @@ jobs:
           # GitHub's published host keys, fetched over HTTPS, not trusted on first use.
           curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
-          git clone -q --depth 1 git@github.com:chad-loder/homebrew-tap.git tap
+          git clone -q --depth 1 "git@github.com:$HOMEBREW_TAP.git" tap
           mkdir -p tap/Formula
           cp tx.rb tap/Formula/tx.rb
           cd tap
