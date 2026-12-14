@@ -14,7 +14,6 @@ pub mod shape;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::sync::OnceLock;
 
@@ -22,7 +21,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::error::Result;
-use crate::paths::Env;
+use crate::paths::{Env, LocalPath, RecordedPath};
 use crate::shell::Shell;
 
 /// Turns one harness's records into the shape tx reads.
@@ -42,7 +41,7 @@ pub enum Dir {
     Plain,
     /// One whole session: its transcript, if it has one, and nothing else
     /// in or under it.
-    Session(Option<String>),
+    Session(Option<LocalPath>),
 }
 
 /// What a transcript says of itself where it opens. Read once for each
@@ -50,7 +49,7 @@ pub enum Dir {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Opening {
     /// The directory its conversation started in, when it says.
-    pub started: Option<String>,
+    pub started: Option<RecordedPath>,
     /// The ids of the conversations it was dispatched under as an agent,
     /// nearest last; none when it is no agent's.
     pub above: Vec<String>,
@@ -65,10 +64,10 @@ pub enum Started {
         /// The record that says where the conversation of the transcript
         /// at a path started, and the conversation's key in it; `None`
         /// when nothing records it.
-        entry: fn(&str) -> Option<(String, String)>,
+        entry: fn(&LocalPath) -> Option<(LocalPath, String)>,
         /// Every conversation the record at a place lists, with the
         /// directories it started in. Read once for all it lists.
-        read: fn(&str) -> HashMap<String, Vec<String>>,
+        read: fn(&LocalPath) -> HashMap<String, Vec<RecordedPath>>,
     },
 }
 
@@ -141,7 +140,7 @@ pub struct Tools {
     /// What a call to its file-reading tool reads, given the tool's name
     /// and input, with the path as the input has it; `None` for any other
     /// tool.
-    pub read: fn(&str, &Map<String, Value>) -> Option<crate::reads::Read>,
+    pub read: fn(&str, &Map<String, Value>) -> Option<crate::reads::Read<String>>,
 }
 
 /// One agent's transcripts: where they are and how they read.
@@ -155,7 +154,7 @@ pub struct Harness {
     /// Whether a transcript at this path is laid out this harness's way.
     pub owns: fn(&str) -> bool,
     /// What the directory at a path is, given its subdirectories' names.
-    pub dir: fn(&str, &[String]) -> Dir,
+    pub dir: fn(&LocalPath, &[String]) -> Dir,
     /// A transcript's path as if it were one file named for its session:
     /// what it is shown and cited as.
     pub logical: fn(&str) -> Cow<'_, str>,
@@ -170,7 +169,7 @@ pub struct Harness {
     /// says of them.
     pub kinds: &'static [(&'static str, &'static str)],
     /// What the transcript at a path says of itself where it opens.
-    pub opening: fn(&str) -> Opening,
+    pub opening: fn(&LocalPath) -> Opening,
     /// A translator for a transcript; `None` when its records are read as
     /// they are.
     pub translator: fn(&Source) -> Option<Box<dyn Translate>>,
@@ -179,7 +178,8 @@ pub struct Harness {
 /// A place transcripts are looked for.
 #[derive(Clone)]
 pub struct Root {
-    /// The directory, or one transcript.
+    /// The directory, or one transcript, as it was named: `~` and a
+    /// relative path are not yet resolved.
     pub path: String,
     /// The harness that keeps its transcripts there; `None` for a place
     /// the user named, where each transcript's layout tells.
@@ -189,7 +189,7 @@ pub struct Root {
 impl Root {
     /// What `dir`, in this place and with subdirectories `subdirs`, is.
     #[must_use]
-    pub fn dir(&self, dir: &str, subdirs: &[String]) -> Dir {
+    pub fn dir(&self, dir: &LocalPath, subdirs: &[String]) -> Dir {
         self.harness
             .map_or_else(|| self::dir(dir, subdirs), |h| (h.dir)(dir, subdirs))
     }
@@ -202,7 +202,7 @@ impl Root {
 #[derive(Clone)]
 pub struct Source {
     /// Where the transcript is.
-    pub path: String,
+    pub path: LocalPath,
     /// The harness that reads it.
     pub harness: &'static Harness,
     /// What it says of itself where it opens, once read.
@@ -212,9 +212,9 @@ pub struct Source {
 impl Source {
     /// The transcript at `path`, read by `harness`.
     #[must_use]
-    pub fn of(harness: &'static Harness, path: impl Into<String>) -> Self {
+    pub fn of(harness: &'static Harness, path: LocalPath) -> Self {
         Self {
-            path: path.into(),
+            path,
             harness,
             opening: OnceLock::new(),
         }
@@ -230,7 +230,7 @@ impl Source {
     /// one that keeps its transcripts there, else the one whose layout the
     /// path has.
     #[must_use]
-    pub fn under(root: &Root, path: String) -> Self {
+    pub fn under(root: &Root, path: LocalPath) -> Self {
         let harness = root.harness.unwrap_or_else(|| Harness::of(&path));
         Self::of(harness, path)
     }
@@ -238,8 +238,7 @@ impl Source {
     /// The transcript at `path`, named by the user: its harness is the one
     /// whose layout the path has.
     #[must_use]
-    pub fn named(path: impl Into<String>) -> Self {
-        let path = path.into();
+    pub fn named(path: LocalPath) -> Self {
         Self::of(Harness::of(&path), path)
     }
 
@@ -264,7 +263,7 @@ impl Source {
     /// shown and cited as.
     #[must_use]
     pub fn logical(&self) -> Cow<'_, str> {
-        (self.harness.logical)(&self.path)
+        (self.harness.logical)(self.path.as_str())
     }
 
     /// Whether it is the transcript of the session `id`: every harness
@@ -300,8 +299,8 @@ impl Harness {
     /// The harness of a transcript found nowhere a harness keeps its own:
     /// the one whose layout `path` has, else the one whose way of opening a
     /// transcript its first line has, else [`DEFAULT`].
-    fn of(path: &str) -> &'static Self {
-        let laid_out = ALL.into_iter().find(|h| (h.owns)(path));
+    fn of(path: &LocalPath) -> &'static Self {
+        let laid_out = ALL.into_iter().find(|h| (h.owns)(path.as_str()));
         laid_out
             .or_else(|| {
                 let first = first_line(path)?;
@@ -358,9 +357,9 @@ pub fn transcript(name: &str) -> bool {
 
 /// The bytes of the file at `path`, decompressed when its name says it is
 /// kept [`COMPRESSED`].
-fn open(path: &str) -> io::Result<Box<dyn Read>> {
-    let file = File::open(path)?;
-    if !path.ends_with(COMPRESSED) {
+fn open(path: &LocalPath) -> io::Result<Box<dyn Read>> {
+    let file = path.open()?;
+    if !path.name().ends_with(COMPRESSED) {
         return Ok(Box::new(file));
     }
     let plain = ruzstd::decoding::StreamingDecoder::new(file).map_err(io::Error::other)?;
@@ -370,7 +369,7 @@ fn open(path: &str) -> io::Result<Box<dyn Read>> {
 /// The first line of the transcript at `path`; `None` when it cannot be
 /// read.
 #[must_use]
-pub fn first_line(path: &str) -> Option<Vec<u8>> {
+pub fn first_line(path: &LocalPath) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     BufReader::new(open(path).ok()?)
         .read_until(b'\n', &mut line)
@@ -418,7 +417,7 @@ pub fn here(env: &impl Env) -> Vec<(&'static Harness, String)> {
 /// What `dir`, whose subdirectories are `subdirs`, is: a session of the
 /// first harness that takes it for one, else plain.
 #[must_use]
-pub fn dir(dir: &str, subdirs: &[String]) -> Dir {
+pub fn dir(dir: &LocalPath, subdirs: &[String]) -> Dir {
     ALL.into_iter()
         .map(|s| (s.dir)(dir, subdirs))
         .find(|found| *found != Dir::Plain)
@@ -436,6 +435,7 @@ pub fn holds(raw: &[u8], literals: &[&[u8]]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::tests::at;
 
     #[test]
     fn a_transcript_kept_elsewhere_is_known_by_how_it_opens() {
@@ -443,12 +443,12 @@ mod tests {
         let kept = |name: &str, first: &str| {
             let path = dir.path().join(name);
             std::fs::write(&path, format!("{first}\n")).unwrap();
-            Source::named(path.to_string_lossy()).harness.name
+            Source::named(at(path)).harness.name
         };
         let meta = r#"{"timestamp":"t","type":"session_meta","payload":{"id":"7ead"}}"#;
         assert_eq!(kept("copied.jsonl", meta), "codex");
         assert_eq!(kept("other.jsonl", r#"{"type":"user"}"#), "claude");
-        assert_eq!(Source::named("/nowhere/x.jsonl").harness.name, "claude");
+        assert_eq!(Source::named(at("/nowhere/x.jsonl")).harness.name, "claude");
     }
 
     #[rstest::rstest]
@@ -464,7 +464,7 @@ mod tests {
     #[case::an_agent_of_it("/p/-w/4d74/subagents/agent-9.jsonl", "4d74", false)]
     #[case::no_session("/p/-w/4d74.jsonl", "", false)]
     fn a_transcript_is_its_sessions(#[case] path: &str, #[case] id: &str, #[case] want: bool) {
-        assert_eq!(Source::named(path).is_session(id), want);
+        assert_eq!(Source::named(at(path)).is_session(id), want);
     }
 
     #[test]
@@ -479,17 +479,19 @@ mod tests {
     #[test]
     fn a_path_names_its_harness() {
         let agy = "/h/.gemini/antigravity/brain/4d74/.system_generated/logs/transcript_full.jsonl";
-        assert_eq!(Harness::of(agy).name, "antigravity");
+        let logical = |path: &str| Source::named(at(path)).logical().into_owned();
+        let same = |path: &str| at(path).to_string();
+        assert_eq!(Harness::of(&at(agy)).name, "antigravity");
         assert_eq!(
-            Source::named(agy).logical(),
-            "/h/.gemini/antigravity/brain/4d74.jsonl"
+            logical(agy),
+            same("/h/.gemini/antigravity/brain/4d74.jsonl")
         );
         let claude = "/h/.claude/projects/-w/4d74.jsonl";
-        assert_eq!(Harness::of(claude).name, "claude");
-        assert_eq!(Source::named(claude).logical(), claude);
+        assert_eq!(Harness::of(&at(claude)).name, "claude");
+        assert_eq!(logical(claude), same(claude));
         let codex = "/h/.codex/sessions/2026/12/12/rollout-2026-12-12T21-29-43-4d74.jsonl";
-        assert_eq!(Harness::of(codex).name, "codex");
-        assert_eq!(Source::named(codex).logical(), codex);
+        assert_eq!(Harness::of(&at(codex)).name, "codex");
+        assert_eq!(logical(codex), same(codex));
     }
 
     #[test]

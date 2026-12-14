@@ -9,20 +9,17 @@ pub mod layout;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::Read as _;
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
-use unicode_normalization::UnicodeNormalization;
 
 use self::layout::NAME_MAX;
 use super::{Dir, Folders, Harness, Launch, Lines, Opening, Started, Tools};
 use crate::glob::folder_regex;
-use crate::paths::join;
-use crate::shell::{self, Shell};
+use crate::paths::{LocalPath, RecordedPath, join};
+use crate::shell::{self, Shell, Syntax};
 use crate::{encode, reads};
 
 /// The directory beneath a conversation that holds its subagents.
@@ -76,14 +73,14 @@ pub static HARNESS: Harness = Harness {
         }),
     },
     tools: Tools {
-        shells: &[("Bash", &BASH)],
+        shells: &[("Bash", &BASH), ("PowerShell", &POWERSHELL)],
         readers: &["Read"],
         read,
     },
     kinds: &[],
     opening: |path| Opening {
         started: None,
-        above: above(path),
+        above: above(path.as_str()),
     },
     translator: |_| None,
 };
@@ -93,11 +90,21 @@ pub static BASH: Shell = Shell {
     command: "command",
     cwd: None,
     exit: shell::exit_lead,
+    syntax: Syntax::Posix,
+};
+
+/// Claude Code's built-in PowerShell tool, which it has on Windows beside
+/// [`BASH`].
+pub static POWERSHELL: Shell = Shell {
+    command: "command",
+    cwd: None,
+    exit: shell::exit_lead,
+    syntax: Syntax::PowerShell,
 };
 
 /// What a call to Read reads: `offset` and `limit` are a first line and a
 /// count, and `pages` is for a PDF.
-fn read(name: &str, input: &Map<String, Value>) -> Option<reads::Read> {
+fn read(name: &str, input: &Map<String, Value>) -> Option<reads::Read<String>> {
     if name != "Read" {
         return None;
     }
@@ -134,21 +141,21 @@ static CWD: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|e| unreachable!("constant pattern: {e}"))
 });
 
-/// A JSON string body, unescaped and in NFC.
-fn decode(body: &[u8]) -> Option<String> {
+/// The absolute path a JSON string body holds.
+fn decode(body: &[u8]) -> Option<RecordedPath> {
     let mut quoted = Vec::with_capacity(body.len() + 2);
     quoted.push(b'"');
     quoted.extend_from_slice(body);
     quoted.push(b'"');
     let s: String = serde_json::from_slice(&quoted).ok()?;
-    Some(s.nfc().collect())
+    RecordedPath::read(&s, None)
 }
 
-/// The first `cwd` a transcript records, NFC, read only as far as it.
+/// The first `cwd` a transcript records, read only as far as it.
 /// `None` when there is none, or it cannot be read or decoded.
 #[must_use]
-pub fn first_cwd(path: &str) -> Option<String> {
-    let mut fh = File::open(path).ok()?;
+pub fn first_cwd(path: &LocalPath) -> Option<RecordedPath> {
+    let mut fh = path.open().ok()?;
     let mut buf: Vec<u8> = Vec::new();
     loop {
         let before = buf.len();
@@ -186,20 +193,26 @@ pub fn folder_and_main(path: &str) -> (String, String) {
 }
 
 /// Whether folder `name` is a converted path short enough to test.
+///
+/// One like `C--work` is taken for a path only on Windows: elsewhere it can
+/// only be a name the user chose, or a folder copied from Windows.
 #[must_use]
 pub fn decidable(name: &str) -> bool {
-    name.starts_with('-') && name.chars().count() <= NAME_MAX
+    decidable_for(name, cfg!(windows))
+}
+
+fn decidable_for(name: &str, windows: bool) -> bool {
+    let drive = || name.get(1..3) == Some("--") && name.as_bytes()[0].is_ascii_alphabetic();
+    (name.starts_with('-') || (windows && drive())) && name.chars().count() <= NAME_MAX
 }
 
 /// Where the starting directory of the conversation of the transcript at
 /// `path` is recorded: its main transcript, else the transcript itself.
-fn recorded(path: &str) -> String {
-    let (_, main) = folder_and_main(path);
-    if Path::new(&main).is_file() {
-        main
-    } else {
-        path.to_owned()
-    }
+fn recorded(path: &LocalPath) -> LocalPath {
+    let (_, main) = folder_and_main(path.as_str());
+    LocalPath::read(&main, None)
+        .filter(LocalPath::is_file)
+        .unwrap_or_else(|| path.clone())
 }
 
 #[cfg(test)]
@@ -209,6 +222,12 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::paths::tests::at;
+
+    /// [`super::first_cwd`] as text.
+    fn first_cwd(path: &std::path::Path) -> Option<String> {
+        super::first_cwd(&at(path)).map(|dir| dir.to_string())
+    }
 
     // --- first_cwd ---
 
@@ -228,11 +247,11 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/srv/app"));
+        assert_eq!(first_cwd(&p).as_deref(), Some("/srv/app"));
     }
 
     #[test]
-    fn first_cwd_unescapes_and_normalizes() {
+    fn first_cwd_unescapes() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("t.jsonl");
         fs::write(
@@ -240,10 +259,7 @@ mod tests {
             concat!(r#"{"cwd": "C:\\x \"q\" cafe"#, "\x5cu0301", "\"}\n"),
         )
         .unwrap();
-        assert_eq!(
-            first_cwd(p.to_str().unwrap()).as_deref(),
-            Some("C:\\x \"q\" caf\u{e9}")
-        );
+        assert_eq!(first_cwd(&p).as_deref(), Some("C:/x \"q\" cafe\u{301}"));
     }
 
     #[test]
@@ -252,7 +268,7 @@ mod tests {
         let p = d.path().join("t.jsonl");
         let pad = serde_json::json!({"type": "user", "message": "x".repeat(CHUNK * 2)});
         fs::write(&p, format!("{pad}\n{{\"cwd\": \"/deep\"}}\n")).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/deep"));
+        assert_eq!(first_cwd(&p).as_deref(), Some("/deep"));
         let mut head = b"{\"pad\":\"".to_vec();
         head.extend(std::iter::repeat_n(b'y', CHUNK - 12));
         head.extend_from_slice(b"\",\"cwd\":\"/split\"}\n");
@@ -260,7 +276,7 @@ mod tests {
         let val = head.windows(6).position(|w| w == b"/split").unwrap();
         assert!(key < CHUNK && CHUNK < val, "the key straddles the boundary");
         fs::write(&p, &head).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/split"));
+        assert_eq!(first_cwd(&p).as_deref(), Some("/split"));
     }
 
     #[rstest]
@@ -270,16 +286,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("t.jsonl");
         fs::write(&p, content).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()), None);
+        assert_eq!(first_cwd(&p), None);
     }
 
     #[test]
     fn first_cwd_none_when_unreadable() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(
-            first_cwd(d.path().join("missing.jsonl").to_str().unwrap()),
-            None
-        );
+        assert_eq!(first_cwd(&d.path().join("missing.jsonl")), None);
     }
 
     #[test]
@@ -288,7 +301,7 @@ mod tests {
         let p = d.path().join("t.jsonl");
         let fake = serde_json::json!({"text": "echo {\"cwd\":\"/fake\"}"});
         fs::write(&p, format!("{fake}\n{{\"cwd\": \"/real\"}}\n")).unwrap();
-        assert_eq!(first_cwd(p.to_str().unwrap()).as_deref(), Some("/real"));
+        assert_eq!(first_cwd(&p).as_deref(), Some("/real"));
     }
 
     // --- folder_and_main, decidable ---
@@ -304,10 +317,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case("-srv-app", true)]
-    #[case::override_name("shared", false)]
-    #[case::cut_and_hashed(&format!("-{}", "a".repeat(NAME_MAX)), false)]
-    fn decidable_cases(#[case] name: &str, #[case] want: bool) {
-        assert_eq!(decidable(name), want);
+    #[case("-srv-app", true, true)]
+    #[case::override_name("shared", false, false)]
+    #[case::cut_and_hashed(&format!("-{}", "a".repeat(NAME_MAX)), false, false)]
+    #[case::on_a_drive("C--work", false, true)]
+    #[case::not_a_drive("CD--work", false, false)]
+    #[case::short("C", false, false)]
+    #[case::empty("", false, false)]
+    fn decidable_cases(#[case] name: &str, #[case] posix: bool, #[case] windows: bool) {
+        assert_eq!(decidable_for(name, false), posix);
+        assert_eq!(decidable_for(name, true), windows);
     }
 }

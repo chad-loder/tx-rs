@@ -10,7 +10,6 @@
 mod report;
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,7 +20,7 @@ use crate::abbrev;
 use crate::clock;
 use crate::encode;
 use crate::harness::{self, Source};
-use crate::paths::Env;
+use crate::paths::{Env, RecordedPath};
 use crate::reads::{Read, reads_of};
 use crate::record::{is_space, result_text, truthy};
 use crate::scan::Latest;
@@ -50,7 +49,7 @@ pub struct Call {
     /// The call's input; an empty object when it has none.
     pub input: Value,
     /// The session's directory when the call was made.
-    pub cwd: Option<String>,
+    pub cwd: Option<RecordedPath>,
     /// The result's line, 0 when no result was seen.
     pub result_line: u64,
     /// The result as text.
@@ -79,7 +78,7 @@ impl Call {
         if never_ran {
             return Vec::new();
         }
-        reads_of(&self.tool, &self.input, self.cwd.as_deref(), env)
+        reads_of(&self.tool, &self.input, self.cwd.as_ref(), env)
     }
 }
 
@@ -208,9 +207,8 @@ impl Bounds<'_> {
     /// results attached; an empty transcript when it cannot be read.
     #[must_use]
     pub fn scan(&self, source: &Source) -> Transcript {
-        let path = source.path.as_str();
         let mut t = Transcript {
-            path: path.to_owned(),
+            path: source.path.to_string(),
             ..Transcript::default()
         };
         let Ok(blob) = source.read() else {
@@ -275,7 +273,10 @@ impl Bounds<'_> {
                             tool: name,
                             id: str_or_empty(b.get("id")),
                             input,
-                            cwd: rec.get("cwd").and_then(Value::as_str).map(str::to_owned),
+                            cwd: rec
+                                .get("cwd")
+                                .and_then(Value::as_str)
+                                .and_then(|dir| RecordedPath::read(dir, None)),
                             result_line: 0,
                             result: String::new(),
                             is_error: false,
@@ -322,7 +323,7 @@ impl Bounds<'_> {
             // Biggest first, so the largest transcript does not start last.
             let mut order: Vec<(u64, &Source)> = files
                 .iter()
-                .map(|f| (fs::metadata(&f.path).map_or(0, |m| m.len()), f))
+                .map(|f| (f.path.metadata().map_or(0, |m| m.len()), f))
                 .collect();
             order.sort_by_key(|&(n, _)| std::cmp::Reverse(n));
             let next = AtomicUsize::new(0);
@@ -392,11 +393,11 @@ pub fn by_transcript(t: &Transcript, label: &str, path: &str) -> Map<String, Val
         .into_iter()
         .map(|(k, n)| (k.to_owned(), Value::from(n)))
         .collect();
-    let files: HashSet<&str> = t
+    let files: HashSet<&RecordedPath> = t
         .calls
         .iter()
         .flat_map(|c| &c.reads)
-        .map(|r| r.path.as_str())
+        .map(|r| &r.path)
         .collect();
     let u = |i: usize| opt_int(t.usage.map(|u| u[i]));
     let errors = t.calls.iter().filter(|c| c.failed()).count();
@@ -451,10 +452,10 @@ pub fn by_tool(ts: &[Transcript]) -> Vec<Map<String, Value>> {
 /// `repeats` counts reads of a range the same transcript had already read.
 #[must_use]
 pub fn by_file(ts: &[Transcript]) -> Vec<Map<String, Value>> {
-    let mut reads: HashMap<&str, (usize, usize)> = HashMap::new();
-    let mut seen_in: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut reads: HashMap<&RecordedPath, (usize, usize)> = HashMap::new();
+    let mut seen_in: HashMap<&RecordedPath, HashSet<&str>> = HashMap::new();
     for t in ts {
-        let mut seen: HashSet<(&str, Option<i64>, Option<i64>)> = HashSet::new();
+        let mut seen: HashSet<(&RecordedPath, Option<i64>, Option<i64>)> = HashSet::new();
         for r in t.calls.iter().flat_map(|c| &c.reads) {
             let e = reads.entry(&r.path).or_default();
             e.0 += 1;
@@ -462,12 +463,12 @@ pub fn by_file(ts: &[Transcript]) -> Vec<Map<String, Value>> {
             seen_in.entry(&r.path).or_default().insert(&t.path);
         }
     }
-    let mut rows: Vec<(&str, (usize, usize))> = reads.into_iter().collect();
-    rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
+    let mut rows: Vec<(&RecordedPath, (usize, usize))> = reads.into_iter().collect();
+    rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.as_str().cmp(b.0.as_str())));
     rows.into_iter()
         .map(|(k, (n, repeats))| {
             let mut m = Map::new();
-            m.insert("path".into(), k.into());
+            m.insert("path".into(), k.as_str().into());
             m.insert("reads".into(), n.into());
             m.insert("repeats".into(), repeats.into());
             m.insert(
@@ -487,6 +488,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::paths::tests::{at, rec};
 
     #[rstest]
     #[case(
@@ -519,7 +521,7 @@ mod tests {
         for l in lines {
             writeln!(f, "{l}").unwrap();
         }
-        let t = bounds().scan(&Source::named(f.path().to_str().unwrap()));
+        let t = bounds().scan(&Source::named(at(f.path())));
         (f, t)
     }
 
@@ -553,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_call_that_never_ran_reads_nothing() {
-        assert_eq!(bounds().scan(&Source::named("/nonexistent")).calls, []);
+        assert_eq!(bounds().scan(&Source::named(at("/nonexistent"))).calls, []);
         let (_f, mut t) = transcript(&[
             call("t1", "m1", &json!({})),
             json!({"type": "user", "message": {"content": [
@@ -566,12 +568,12 @@ mod tests {
     #[test]
     fn by_file_counts_repeats_within_a_transcript() {
         let read = |path: &str| Read {
-            path: path.into(),
+            path: rec(path),
             start: None,
             end: None,
             via: "Read".into(),
         };
-        let mut c = bounds().scan(&Source::named("/nonexistent"));
+        let mut c = bounds().scan(&Source::named(at("/nonexistent")));
         let mut one = Call {
             line: 1,
             time: String::new(),

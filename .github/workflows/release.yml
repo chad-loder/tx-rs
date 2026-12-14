@@ -17,6 +17,9 @@ env:
   SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/release.yml
   # Every mise download must match the URL and checksum in mise.lock.
   MISE_LOCKED: "1"
+  MISE_VERSION: 2026.12.2
+  CRATE: tx-rs
+  HOMEBREW_TAP: ${{ github.repository_owner }}/homebrew-tap
   IS_RELEASE: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
 
 jobs:
@@ -28,7 +31,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -41,9 +44,9 @@ jobs:
       - name: Require the tagged commit to be on main
         if: env.IS_RELEASE == 'true'
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@v5.6.0
         with:
-          version: 2026.12.2
+          version: ${{ env.MISE_VERSION }}
           cache: false
       - name: Require the tag to match the manifest version
         if: env.IS_RELEASE == 'true'
@@ -54,7 +57,7 @@ jobs:
           test "v$version" = "$TAG" || { echo "tag $TAG, Cargo.toml $version"; exit 1; }
       - run: just check
       - run: cargo package --locked
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@v7.0.1
         with:
           name: crate
           path: target/package/*.crate
@@ -72,52 +75,76 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, os: macos-15 }
           - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, ext: .exe }
+          - { target: aarch64-pc-windows-msvc, os: windows-2025, ext: .exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
       contents: read
+    defaults:
+      run:
+        shell: bash
     env:
       TARGET: ${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       # Static binaries: mimalloc's C source compiles against musl too.
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
+      # Links the C runtime in, so `tx` runs without the Visual C++ package.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Ctarget-feature=+crt-static
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -Ctarget-feature=+crt-static
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@v5.6.0
         with:
-          version: 2026.12.2
+          version: ${{ env.MISE_VERSION }}
           cache: false
       - run: rustup target add "$TARGET"
       - run: cargo auditable build --release --locked --target "$TARGET"
       - name: Smoke test
-        if: matrix.target != 'x86_64-apple-darwin' || runner.arch == 'X64'
+        if: matrix.target != 'x86_64-apple-darwin' && matrix.target != 'aarch64-pc-windows-msvc'
         run: |
-          target/"$TARGET"/release/tx -h | head -1 | grep -q '^usage: tx'
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+          [[ "$(target/"$TARGET"/release/tx -h)" == "usage: tx"* ]]
+      - uses: actions/upload-artifact@v7.0.1
         with:
           name: bin-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/tx
+          path: target/${{ matrix.target }}/release/tx${{ matrix.ext }}
           if-no-files-found: error
 
+  # Runs the cross-compiled binary on the architecture it is for.
+  smoke-windows-arm:
+    name: Smoke test aarch64-pc-windows-msvc
+    needs: [binaries]
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: bin-aarch64-pc-windows-msvc
+      - shell: bash
+        run: |
+          [[ "$(./tx.exe -h)" == "usage: tx"* ]]
+
   # Byte-for-byte reproducible archives: sorted entries, fixed owner, the
-  # commit time as every mtime, no gzip timestamp.
+  # commit time as every mtime, no gzip timestamp. Windows gets a zip, the
+  # archive winget takes.
   package:
     name: Package binaries
-    needs: [binaries]
+    needs: [binaries, smoke-windows-arm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@v8.0.1
         with:
           pattern: bin-*
           path: bins
@@ -132,16 +159,21 @@ jobs:
             target=${dir#bins/bin-}
             name="tx-v$version-$target"
             mkdir "$name"
-            install -m 0755 "$dir/tx" "$name/tx"
+            install -m 0755 "$dir"/tx* "$name/"
             install -m 0644 README.md LICENSE "$name/"
+            if [[ $target == *-windows-* ]]; then
+              touch -d "@$epoch" "$name"/*
+              printf '%s\n' "$name"/* | TZ=UTC zip -q -X -9 -@ "dist/$name.zip"
+              continue
+            fi
             tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
               -cf - "$name" | gzip -n -9 > "dist/$name.tar.gz"
           done
           ls -l dist
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@v7.0.1
         with:
           name: binaries
-          path: dist/*.tar.gz
+          path: dist/*
           if-no-files-found: error
 
   # Holds the signing token but runs only GitHub's attest action on the built files.
@@ -155,19 +187,20 @@ jobs:
       id-token: write # sign the build provenance attestation (Sigstore)
       attestations: write # store the attestation on this repo
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@v8.0.1
         with:
           name: crate
           path: dist
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@v8.0.1
         with:
           name: binaries
           path: dist
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: |
             dist/*.crate
             dist/*.tar.gz
+            dist/*.zip
 
   # The only job crates.io trusts: the crates-io environment needs a reviewer and a v* tag.
   publish:
@@ -177,12 +210,12 @@ jobs:
     timeout-minutes: 20
     environment:
       name: crates-io
-      url: https://crates.io/crates/tx-rs
+      url: https://crates.io/crates/${{ env.CRATE }}
     permissions:
       contents: read
       id-token: write # crates.io trusted publishing
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@v8.0.1
         with:
           name: crate
           path: dist
@@ -195,13 +228,13 @@ jobs:
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$SOURCE_REF" --deny-self-hosted-runners
           done
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           path: src
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@v5.6.0
         with:
-          version: 2026.12.2
+          version: ${{ env.MISE_VERSION }}
           cache: false
           working_directory: src
       # `cargo publish` packages the source again, so the upload must match
@@ -211,7 +244,7 @@ jobs:
         run: |
           cargo package --locked --no-verify
           for f in ../dist/*.crate; do cmp "$f" "target/package/$(basename "$f")"; done
-      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - uses: rust-lang/crates-io-auth-action@v1.0.6
         id: auth
       - working-directory: src
         run: cargo publish --locked --no-verify
@@ -228,7 +261,7 @@ jobs:
     permissions:
       contents: write # create the GitHub Release and upload its assets
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@v8.0.1
         with:
           name: binaries
           path: dist
@@ -236,9 +269,9 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          file="tx-rs-${TAG#v}.crate"
+          file="$CRATE-${TAG#v}.crate"
           for _ in 1 2 3 4 5 6; do
-            curl -fsSL -o "dist/$file" "https://static.crates.io/crates/tx-rs/$file" && break
+            curl -fsSL -o "dist/$file" "https://static.crates.io/crates/$CRATE/$file" && break
             sleep 20
           done
           test -s "dist/$file"
@@ -279,7 +312,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: homebrew
-      url: https://github.com/chad-loder/homebrew-tap
+      url: https://github.com/${{ env.HOMEBREW_TAP }}
     permissions:
       contents: read
     steps:
@@ -353,7 +386,7 @@ jobs:
           # GitHub's published host keys, fetched over HTTPS, not trusted on first use.
           curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
-          git clone -q --depth 1 git@github.com:chad-loder/homebrew-tap.git tap
+          git clone -q --depth 1 "git@github.com:$HOMEBREW_TAP.git" tap
           mkdir -p tap/Formula
           cp tx.rb tap/Formula/tx.rb
           cd tap

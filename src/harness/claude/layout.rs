@@ -10,10 +10,7 @@
 //!   that builds them has no `u` flag: a character outside the BMP becomes
 //!   `--`.
 
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
-
-use crate::paths::{Env, home, join, nfc};
+use crate::paths::{Env, arg_path, home, is_device, join, nfc};
 
 /// Folder names longer than this are cut and given a hash suffix.
 pub const NAME_MAX: usize = 200;
@@ -56,10 +53,11 @@ pub fn global_config_file(env: &impl Env) -> String {
         },
     );
     let legacy = join(&config_dir(env), ".config.json");
-    let Ok(st) = std::fs::metadata(&legacy) else {
+    let Some(st) = arg_path(&legacy, env).ok().and_then(|p| p.metadata().ok()) else {
         return current;
     };
-    let writable_unused = st.mode() & 0o222 != 0 && !Path::new(&current).exists();
+    let in_use = arg_path(&current, env).is_ok_and(|p| p.exists());
+    let writable_unused = !st.permissions().readonly() && !in_use;
     if st.is_file() && (st.len() > 0 || writable_unused) {
         legacy
     } else {
@@ -121,17 +119,7 @@ pub fn dir_name_override(env: &impl Env) -> Option<String> {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    (safe && !is_reserved(&name)).then_some(name)
-}
-
-/// A Windows device name: `con`, `prn`, `aux`, `nul`, `com0`-`com9` or
-/// `lpt0`-`lpt9`, in any case.
-fn is_reserved(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
-        || (lower.len() == 4
-            && (lower.starts_with("com") || lower.starts_with("lpt"))
-            && lower.as_bytes()[3].is_ascii_digit())
+    (safe && !is_device(&name)).then_some(name)
 }
 
 /// The folder name Claude Code files a session started in `cwd` under.
@@ -150,7 +138,6 @@ pub fn project_dir(cwd: &str, env: &impl Env) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use rstest::rstest;
 
@@ -292,9 +279,12 @@ mod tests {
 
         fs::write(&legacy, "").unwrap();
         assert_eq!(global_config_file(&e_cfg), s(&legacy)); // writable, no current file
-        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o444)).unwrap();
+        let writable = fs::metadata(&legacy).unwrap().permissions();
+        let mut readonly = writable.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&legacy, readonly).unwrap();
         assert_eq!(global_config_file(&e_cfg), s(&cfg.join(".claude.json"))); // empty, read-only
-        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&legacy, writable).unwrap();
         fs::write(cfg.join(".claude.json"), "{}").unwrap();
         assert_eq!(global_config_file(&e_cfg), s(&cfg.join(".claude.json")));
         fs::write(&legacy, "{}").unwrap();

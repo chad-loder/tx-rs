@@ -89,6 +89,7 @@ mod tests {
     use crate::harness::codex::tests::{input, item, line, message};
     use crate::harness::{ALL, Root, antigravity, claude, codex};
     use crate::paths::ProcessEnv;
+    use crate::paths::tests::at;
     use crate::search;
 
     fn lines(records: &[Value]) -> Vec<u8> {
@@ -97,7 +98,7 @@ mod tests {
     }
 
     fn source(harness: &'static Harness, path: &str) -> Source {
-        Source::of(harness, path)
+        Source::of(harness, at(path))
     }
 
     #[test]
@@ -182,15 +183,13 @@ mod tests {
         let blob = lines(&[json!({"type": "assistant", "timestamp": "t",
             "message": {"content": [{"type": "tool_use", "id": "t1", "name": "x"}]}})]);
         let found = broken(&source(&antigravity::HARNESS, "a.jsonl"), &blob);
-        assert_eq!(
-            found,
-            [
-                "a.jsonl:1: a call without `call`",
-                "a.jsonl:1: a call or result without any of `tooling`",
-                "a.jsonl:1: a call without any of `before_span`",
-                "a.jsonl:1: a turn without its `types` marker",
-            ]
-        );
+        let want = [
+            "a call without `call`",
+            "a call or result without any of `tooling`",
+            "a call without any of `before_span`",
+            "a turn without its `types` marker",
+        ];
+        assert_eq!(found, want.map(|w| format!("{}:1: {w}", at("/a.jsonl"))));
     }
 
     /// Every transcript each harness keeps on this machine. Run it after a

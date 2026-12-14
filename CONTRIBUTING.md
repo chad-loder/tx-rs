@@ -30,4 +30,12 @@ them. Change them on purpose, with a test.
 just check
 ```
 
-CI runs the same command on Linux and macOS.
+CI runs the same command on Linux, macOS and Windows.
+
+After adding a workflow or changing a `uses:` line, regenerate
+`.github/workflows/actions.lock`, or the workflow will not run:
+
+```sh
+gh extension install github/gh-actions-lock   # once
+gh actions-lock
+```

@@ -1,3 +1,24 @@
+# Only src/paths.rs turns text into something to open, so a path a transcript
+# records is opened only through `RecordedPath::local`. A `str` is a path to
+# std, so the types alone do not stop `fs::read(recorded.as_str())`.
+disallowed-methods = [
+    { path = "std::env::current_dir", reason = "use `Env::cwd`" },
+    { path = "std::env::home_dir", reason = "use `paths::home`" },
+    { path = "std::fs::canonicalize", reason = "gives a `\\\\?\\` path on Windows; use `LocalPath`" },
+    { path = "std::path::Path::canonicalize", reason = "gives a `\\\\?\\` path on Windows; use `LocalPath`" },
+    { path = "std::path::absolute", reason = "use `LocalPath`" },
+    { path = "std::path::Path::new", reason = "use `LocalPath`" },
+    { path = "std::fs::File::open", reason = "use `LocalPath::open`" },
+    { path = "std::fs::File::options", reason = "use `LocalPath::open`" },
+    { path = "std::fs::OpenOptions::open", reason = "use `LocalPath::open`" },
+    { path = "std::fs::exists", reason = "use `LocalPath::exists`" },
+    { path = "std::fs::metadata", reason = "use `LocalPath::metadata`" },
+    { path = "std::fs::symlink_metadata", reason = "use `LocalPath::metadata`" },
+    { path = "std::fs::read", reason = "use `LocalPath::bytes`" },
+    { path = "std::fs::read_to_string", reason = "use `LocalPath::bytes`" },
+    { path = "std::fs::read_dir", reason = "use `LocalPath::entries`" },
+    { path = "std::fs::read_link", reason = "use `LocalPath`" },
+]
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-print-in-tests = true

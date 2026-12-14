@@ -11,7 +11,7 @@ so treat `tx` output with the same care as the transcripts themselves.
 ## Verifying a download
 
 Each [release](https://github.com/chad-loder/tx-rs/releases) carries static
-binaries for macOS and Linux on arm64 and x86_64, built by GitHub Actions with
+binaries for macOS, Linux and Windows on arm64 and x86_64, built by GitHub Actions with
 signed build provenance. To check one:
 
 ```sh

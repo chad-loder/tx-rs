@@ -1,11 +1,40 @@
 //! The binary's exit-status contract: 0 on hits, 1 on no match, 2 on error.
 
+#![allow(clippy::disallowed_methods, reason = "tests make the files they read")]
+
+use std::path::{Path, PathBuf};
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use predicates::str::diff;
 
 fn tx() -> Command {
     Command::cargo_bin("tx").unwrap()
+}
+
+/// `tx` run by the user whose home directory is `home`, with nothing else in
+/// its environment.
+fn tx_at(home: &Path) -> Command {
+    let mut cmd = tx();
+    cmd.env_clear().env("HOME", home).env("USERPROFILE", home);
+    // Windows programs fail to start without it.
+    cmd.envs(std::env::var_os("SystemRoot").map(|root| ("SystemRoot", root)));
+    cmd
+}
+
+/// The absolute path `path` names here; on Windows `/x` is `C:/x`.
+fn work(path: &str) -> String {
+    format!("{}{path}", if cfg!(windows) { "C:" } else { "" })
+}
+
+/// `path` as tx prints it.
+fn shown(path: &Path) -> String {
+    let text = path.to_str().unwrap();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.to_owned()
+    }
 }
 
 #[test]
@@ -54,7 +83,7 @@ fn argument_errors_exit_two_in_tx_format() {
 
 /// One Antigravity conversation under `home`: its whole log, the compact
 /// one beside it and a chunk of the same bytes, neither of which is read.
-fn antigravity_conversation(home: &std::path::Path) -> std::path::PathBuf {
+fn antigravity_conversation(home: &Path) -> PathBuf {
     let brain = home.join(".gemini/antigravity/brain");
     let logs = brain.join("c0ffee/.system_generated/logs");
     std::fs::create_dir_all(logs.join("chunks/transcript")).unwrap();
@@ -86,7 +115,8 @@ fn antigravity_conversation(home: &std::path::Path) -> std::path::PathBuf {
         out.extend_from_slice(body);
         out
     };
-    let summary = field(9, &field(1, b"file:///w/attic"));
+    let uri = format!("file:///{}", work("/w/attic").trim_start_matches('/'));
+    let summary = field(9, &field(1, uri.as_bytes()));
     let listed = [field(1, b"c0ffee"), field(2, &summary)].concat();
     std::fs::write(
         home.join(".gemini/antigravity/agyhub_summaries_proto.pb"),
@@ -101,15 +131,12 @@ fn an_antigravity_conversation_reads_as_one_transcript() {
     let home = tempfile::tempdir().unwrap();
     let brain = antigravity_conversation(home.path());
     let run = |args: &[&str]| {
-        let mut cmd = tx();
-        cmd.env_clear()
-            .env("HOME", home.path())
-            .args(["--harness", "antigravity", "--tsv"])
-            .args(args);
+        let mut cmd = tx_at(home.path());
+        cmd.args(["--harness", "antigravity", "--tsv"]).args(args);
         cmd.assert().code(0)
     };
     let log = brain.join("c0ffee/.system_generated/logs/transcript_full.jsonl");
-    run(&["files"]).stdout(diff(format!("{}\n", log.display())));
+    run(&["files"]).stdout(diff(format!("{}\n", shown(&log))));
     run(&["heard", "attic"])
         .stdout(predicates::str::contains("c0ffee.jsonl\t1\t"))
         .stdout(predicates::str::contains("list the attic"))
@@ -124,10 +151,8 @@ fn an_antigravity_conversation_reads_as_one_transcript() {
     run(&["heard", "rafters"]).stdout(diff(
         "c0ffee.jsonl\t1\t2026-12-10T07:00:00.000Z\tfile\t[media_1_aa.md] # Notes the rafters creak\n",
     ));
-    let mut none = tx();
-    none.env_clear()
-        .env("HOME", home.path())
-        .args(["heard", "rafters", "--no-attachments"]);
+    let mut none = tx_at(home.path());
+    none.args(["heard", "rafters", "--no-attachments"]);
     none.assert().code(1);
     run(&["cite", "c0ffee.jsonl:1"])
         .stdout(predicates::str::contains("media_1_aa.md"))
@@ -153,11 +178,8 @@ fn every_harness_is_searched_unless_some_are_named() {
     )
     .unwrap();
     let heard = |args: &[&str], claude: bool, antigravity: bool| {
-        let mut cmd = tx();
-        cmd.env_clear()
-            .env("HOME", home.path())
-            .args(["heard", "attic", "--tsv"])
-            .args(args);
+        let mut cmd = tx_at(home.path());
+        cmd.args(["heard", "attic", "--tsv"]).args(args);
         let out = cmd.assert().code(0).get_output().stdout.clone();
         let out = String::from_utf8(out).unwrap();
         assert_eq!(out.contains("sweep the attic"), claude, "{args:?}");
@@ -173,9 +195,9 @@ fn every_harness_is_searched_unless_some_are_named() {
         true,
     );
     // Each harness says where its conversations started.
-    heard(&["--cwd", "/w"], false, true);
-    heard(&["--cwd", "/w/attic"], false, true);
-    heard(&["--exclude-cwd", "/w/attic"], true, false);
+    heard(&["--cwd", &work("/w")], false, true);
+    heard(&["--cwd", &work("/w/attic")], false, true);
+    heard(&["--exclude-cwd", &work("/w/attic")], true, false);
     // With a root, a harness still keeps only its own transcripts.
     heard(&["--root", &home_dir], true, true);
     heard(
@@ -189,10 +211,8 @@ fn every_harness_is_searched_unless_some_are_named() {
 fn this_session_is_the_harness_tx_runs_under() {
     let home = tempfile::tempdir().unwrap();
     antigravity_conversation(home.path());
-    let mut cmd = tx();
-    cmd.env_clear()
-        .env("HOME", home.path())
-        .env("ANTIGRAVITY_CONVERSATION_ID", "c0ffee")
+    let mut cmd = tx_at(home.path());
+    cmd.env("ANTIGRAVITY_CONVERSATION_ID", "c0ffee")
         .args(["heard", "attic", "--this-session"]);
     cmd.assert()
         .code(0)
@@ -217,7 +237,7 @@ fn this_session_is_the_harness_tx_runs_under() {
 
 /// A Codex thread `7ead` under `home`, started in `/w/loft`, and the agent
 /// it spawned, `5ub`. Returns the thread's file.
-fn codex_thread(home: &std::path::Path) -> std::path::PathBuf {
+fn codex_thread(home: &Path) -> PathBuf {
     let day = home.join(".codex/sessions/2026/12/12");
     std::fs::create_dir_all(&day).unwrap();
     let thread = concat!(
@@ -245,13 +265,15 @@ fn codex_thread(home: &std::path::Path) -> std::path::PathBuf {
         "\n",
     );
     let file = day.join("rollout-2026-12-12T21-29-43-7ead.jsonl");
-    std::fs::write(&file, thread).unwrap();
+    let here = format!(r#""{}""#, work("/w/loft"));
+    std::fs::write(&file, thread.replace(r#""/w/loft""#, &here)).unwrap();
     let agent = concat!(
         r#"{"timestamp":"2026-12-13T05:29:44.000Z","type":"session_meta","payload":{"session_id":"7ead","id":"5ub","parent_thread_id":"7ead","cwd":"/w/loft"}}"#,
         "\n",
         r#"{"timestamp":"2026-12-13T05:29:44.010Z","ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"dust the loft beams"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}"#,
         "\n",
     );
+    let agent = agent.replace(r#""/w/loft""#, &here);
     std::fs::write(day.join("rollout-2026-12-12T21-29-44-5ub.jsonl"), agent).unwrap();
     file
 }
@@ -261,14 +283,12 @@ fn a_codex_thread_reads_as_one_transcript() {
     let home = tempfile::tempdir().unwrap();
     let file = codex_thread(home.path());
     let run = |args: &[&str]| {
-        let mut cmd = tx();
-        cmd.env_clear()
-            .env("HOME", home.path())
-            .args(["--harness", "codex", "--tsv", "-s", "7ead"])
+        let mut cmd = tx_at(home.path());
+        cmd.args(["--harness", "codex", "--tsv", "-s", "7ead"])
             .args(args);
         cmd.assert().code(0)
     };
-    run(&["files"]).stdout(diff(format!("{}\n", file.display())));
+    run(&["files"]).stdout(diff(format!("{}\n", shown(&file))));
     // Each message is written twice; it is heard and said once, and what
     // the harness put before the model is not heard at all.
     run(&["heard", "loft"]).stdout(diff(
@@ -285,27 +305,21 @@ fn a_codex_thread_reads_as_one_transcript() {
     // One line alone still names the call it answers.
     run(&["cite", "rollout-2026-12-12T21-29-43-7ead.jsonl:9"])
         .stdout(predicates::str::contains("[tool_result call_ls]"));
-    run(&["files", "--cwd", "/w/loft"]).stdout(diff(format!("{}\n", file.display())));
+    run(&["files", "--cwd", &work("/w/loft")]).stdout(diff(format!("{}\n", shown(&file))));
     // Naming a harness keeps only its transcripts, however often it is
     // named.
     for times in [1, 3] {
-        let mut others = tx();
-        others.env("HOME", home.path()).env_remove("CODEX_HOME");
+        let mut others = tx_at(home.path());
         others.args(["--root", home.path().to_str().unwrap(), "files"]);
         others.args(["--harness", "claude"].repeat(times));
         others.assert().code(1).stdout("");
     }
-    let mut elsewhere = tx();
-    elsewhere
-        .env_clear()
-        .env("HOME", home.path())
-        .args(["files", "--cwd", "/w/cellar"]);
+    let mut elsewhere = tx_at(home.path());
+    elsewhere.args(["files", "--cwd", &work("/w/cellar")]);
     elsewhere.assert().code(1);
     // The thread tx runs in is the one Codex names to its commands.
-    let mut here = tx();
-    here.env_clear()
-        .env("HOME", home.path())
-        .env("CODEX_THREAD_ID", "7ead")
+    let mut here = tx_at(home.path());
+    here.env("CODEX_THREAD_ID", "7ead")
         .args(["heard", "loft", "--this-session", "--tsv"]);
     here.assert()
         .code(0)
@@ -314,11 +328,8 @@ fn a_codex_thread_reads_as_one_transcript() {
     // The agent the thread spawned is a file beside it, named for itself:
     // it is left out like any agent, and comes with its thread when asked.
     let heard = |args: &[&str]| {
-        let mut cmd = tx();
-        cmd.env_clear()
-            .env("HOME", home.path())
-            .args(["heard", "loft", "--tsv"])
-            .args(args);
+        let mut cmd = tx_at(home.path());
+        cmd.args(["heard", "loft", "--tsv"]).args(args);
         String::from_utf8(cmd.assert().code(0).get_output().stdout.clone()).unwrap()
     };
     assert!(!heard(&[]).contains("dust the loft beams"));
@@ -326,13 +337,7 @@ fn a_codex_thread_reads_as_one_transcript() {
     let both = heard(&["--subagents", "-s", "7ead"]);
     assert!(both.contains("dust the loft beams") && both.contains("sweep the loft"));
     // Leaving the thread out leaves its agent out too.
-    let mut neither = tx();
-    neither.env_clear().env("HOME", home.path()).args([
-        "heard",
-        "loft",
-        "--subagents",
-        "--exclude-session",
-        "7ead",
-    ]);
+    let mut neither = tx_at(home.path());
+    neither.args(["heard", "loft", "--subagents", "--exclude-session", "7ead"]);
     neither.assert().code(1);
 }
