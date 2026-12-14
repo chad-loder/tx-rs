@@ -55,7 +55,7 @@ rest. Cite what you find as `<transcript>:<line>`; don't paraphrase from memory.
   reading.
 - **Only the conversation is searched.** Reminders, hook output, compaction
   summaries and files the harness re-reads are left out, so a hit is something
-  a person or the agent actually wrote. `tx records` reaches the rest.
+  a person or the agent actually wrote or ran. `tx records` reaches the rest.
 - **It works like grep.** ripgrep's regex syntax, `-w`, `-C 2`, `-n`.
 - **One search covers every agent.** Claude Code, Google Antigravity and
   OpenAI Codex transcripts read alike; `--harness NAME` keeps to one.
