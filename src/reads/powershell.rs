@@ -193,7 +193,7 @@ const GET_CONTENT: Parameters = &[
     ("include", ""),
     ("exclude", ""),
     ("stream", ""),
-    ("erroraction", ""),
+    ("credential", ""),
 ];
 const SELECT_STRING: Parameters = &[
     ("path", "path"),
@@ -205,7 +205,7 @@ const SELECT_STRING: Parameters = &[
     ("culture", ""),
     ("include", ""),
     ("exclude", ""),
-    ("erroraction", ""),
+    ("inputobject", ""),
 ];
 const SELECT_OBJECT: Parameters = &[
     ("first", "first"),
@@ -217,7 +217,35 @@ const SELECT_OBJECT: Parameters = &[
     ("index", ""),
     ("skiplast", ""),
 ];
-const SET_LOCATION: Parameters = &[("path", "path"), ("literalpath", "path")];
+const SET_LOCATION: Parameters = &[
+    ("path", "path"),
+    ("literalpath", "path"),
+    ("pspath", "path"),
+    ("stackname", ""),
+];
+/// The ones every cmdlet has.
+const COMMON: Parameters = &[
+    ("erroraction", ""),
+    ("ea", ""),
+    ("errorvariable", ""),
+    ("ev", ""),
+    ("informationaction", ""),
+    ("infa", ""),
+    ("informationvariable", ""),
+    ("iv", ""),
+    ("outbuffer", ""),
+    ("ob", ""),
+    ("outvariable", ""),
+    ("ov", ""),
+    ("pipelinevariable", ""),
+    ("pv", ""),
+    ("progressaction", ""),
+    ("proga", ""),
+    ("warningaction", ""),
+    ("wa", ""),
+    ("warningvariable", ""),
+    ("wv", ""),
+];
 
 /// The arguments of one cmdlet call.
 struct Arguments {
@@ -244,9 +272,9 @@ impl Arguments {
                 None => (name, None),
             };
             let name = name.to_ascii_lowercase();
-            let exact = parameters.iter().find(|(p, _)| *p == name);
-            let Some(&(_, what)) =
-                exact.or_else(|| parameters.iter().find(|(p, _)| p.starts_with(&name)))
+            let mut known = parameters.iter().chain(COMMON);
+            let exact = known.clone().find(|(p, _)| *p == name);
+            let Some(&(_, what)) = exact.or_else(|| known.find(|(p, _)| p.starts_with(&name)))
             else {
                 continue;
             };
@@ -414,6 +442,7 @@ mod tests {
     #[case(r"Get-Content C:\work\a.rs", &[("C:/work/a.rs", None, None)])]
     #[case::aliases(r"gc a; cat b; TYPE c", &[("C:/w/a", None, None), ("C:/w/b", None, None), ("C:/w/c", None, None)])]
     #[case::named("Get-Content -Raw -Path a -Encoding utf8", &[("C:/w/a", None, None)])]
+    #[case::common("gc a -ea SilentlyContinue -WarningAction Ignore; cd v -ea 0; gc b", &[("C:/w/a", None, None), ("C:/w/v/b", None, None)])]
     #[case::prefix("gc -Lit a -Tot 5", &[("C:/w/a", Some(1), Some(5))])]
     #[case::inline("gc -Path:a -Tail:3", &[("C:/w/a", Some(-3), None)])]
     #[case::list("gc a, 'b c' ,d", &[("C:/w/a", None, None), ("C:/w/b c", None, None), ("C:/w/d", None, None)])]

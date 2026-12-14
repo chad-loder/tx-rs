@@ -653,6 +653,13 @@ fn cwd(env: &impl Env) -> Result<LocalPath> {
     })
 }
 
+/// `arg` with Git Bash's `/c/x` as `c:/x` on a Windows `host`. Git Bash
+/// itself rewrites such an argument, but not one that holds a wildcard.
+fn unmounted(arg: &str, host: Style) -> Cow<'_, str> {
+    let drive = (host == Style::Windows).then(|| drive_mount(arg)).flatten();
+    drive.map_or(Cow::Borrowed(arg), Cow::Owned)
+}
+
 /// A file or directory named on the command line, ready to open.
 ///
 /// `~` is expanded and a relative path made absolute against the working
@@ -664,7 +671,7 @@ fn cwd(env: &impl Env) -> Result<LocalPath> {
 /// When `arg` is relative and the working directory cannot be read, or it
 /// names a Windows device or a place on another drive's current directory.
 pub fn arg_path(arg: &str, env: &impl Env) -> Result<LocalPath> {
-    let p = expand_user(arg, env);
+    let p = expand_user(&unmounted(arg, Style::HOST), env);
     if let Some(path) = LocalPath::read(&p, None) {
         return Ok(path);
     }
@@ -847,9 +854,16 @@ fn glob_style(glob: &str, host: Style) -> Style {
 ///
 /// # Errors
 ///
-/// When `glob` is relative to the working directory and that cannot be read.
+/// When `glob` is relative to the working directory and that cannot be read,
+/// or on Windows names a place on another drive's current directory.
 pub fn arg_glob(glob: &str, env: &impl Env) -> Result<String> {
+    let glob = &*unmounted(glob, Style::HOST);
     let style = glob_style(glob, Style::HOST);
+    if style == Style::Windows && drive(glob).is_some() && !on_drive(glob) {
+        return Err(Error::usage(format!(
+            "{glob}: not a whole path; start it like C:\\dir"
+        )));
+    }
     let glob = style.slashed(glob);
     if glob == "~" || glob.starts_with("~/") {
         return Ok(slashed(&expand_user("~", env)).into_owned() + &glob[1..]);
@@ -1112,6 +1126,10 @@ pub(crate) mod tests {
         let e = FakeEnv::new(&[("HOME", &format!("{r}home/user"))], &format!("{r}t/w"));
         let got = |arg: &str| arg_path(arg, &e).unwrap().to_string();
         assert_eq!(got("~/x"), format!("{r}home/user/x"));
+        if cfg!(windows) {
+            assert_eq!(got(r"~\x"), "C:/home/user/x");
+            assert_eq!(got("/d/x"), "D:/x");
+        }
         assert_eq!(got("sub/t.jsonl"), format!("{r}t/w/sub/t.jsonl"));
         assert_eq!(got("/abs/../abs/t.jsonl"), format!("{r}abs/t.jsonl"));
     }
@@ -1140,6 +1158,16 @@ pub(crate) mod tests {
         assert_eq!(arg_glob(r"C:\work\*", &e).unwrap(), "C:/work/*");
         let escaped = if cfg!(windows) { "a/*" } else { r"a\*" };
         assert_eq!(arg_glob(r"a\*", &e).unwrap(), escaped);
+        assert_eq!(arg_glob("C:a*", &e).is_err(), cfg!(windows));
+    }
+
+    #[rstest]
+    #[case("/c/work/*", Style::Windows, "c:/work/*")]
+    #[case("/work/*", Style::Windows, "/work/*")]
+    #[case::rooted(r"\c\work", Style::Windows, r"\c\work")]
+    #[case::a_directory_elsewhere("/c/work/*", Style::Posix, "/c/work/*")]
+    fn git_bash_spelling(#[case] arg: &str, #[case] host: Style, #[case] want: &str) {
+        assert_eq!(unmounted(arg, host), want);
     }
 
     #[rstest]
