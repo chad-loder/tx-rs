@@ -746,6 +746,7 @@ fn realpath(path: &str) -> String {
 
 /// `path` with its existing part as `stored` gives it and the rest as it is;
 /// unchanged when no part of it exists.
+#[cfg(any(test, target_vendor = "apple", windows))]
 fn with_stored(
     path: &LocalPath,
     stored: impl Fn(&LocalPath) -> io::Result<LocalPath>,
