@@ -1,8 +1,6 @@
 //! Finding transcripts and scanning them for one search mode's hits.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,7 +16,7 @@ use crate::error::Result;
 use crate::filter::Filter;
 use crate::harness::{self, Dir, Harness, Root, Source};
 use crate::kinds::{self, Classifier};
-use crate::paths::{self, Env, join};
+use crate::paths::{self, Env, LocalPath};
 use crate::pending;
 use crate::render::{Row, cut, field};
 use crate::scan::{Latest, Prefilters, candidates, follows_compaction};
@@ -86,52 +84,40 @@ pub fn discover(
     let mut out = Vec::new();
     for given in roots {
         let top = paths::arg_path(&given.path, env)?;
-        let one = fs::metadata(&top).is_ok_and(|m| m.is_file());
-        let mut walk: Vec<(String, Vec<String>)> = Vec::new();
+        let one = top.is_file();
+        let mut walk = Vec::new();
         if one {
-            let (dir, name) = top
-                .rsplit_once('/')
-                .map_or(("", top.as_str()), |(d, n)| (d, n));
-            let dir = if dir.is_empty() && top.starts_with('/') {
-                "/"
-            } else {
-                dir
-            };
-            walk.push((dir.to_owned(), vec![name.to_owned()]));
+            walk.push(top);
         } else {
             walk_dir(given, &top, cwd.as_deref(), &mut walk);
         }
-        for (dir, names) in walk {
-            for n in names {
-                if !harness::transcript(&n) {
-                    continue;
-                }
-                let found = Source::under(given, join(&dir, &n));
-                let path = &found.path;
-                // An agent's transcript is also known by the conversations
-                // it was dispatched under, wherever its harness keeps it.
-                let above: &[String] = if one || (subagents && !session.is_active()) {
-                    &[]
-                } else {
-                    &found.opening().above
-                };
-                let sub = !above.is_empty();
-                let mut known = vec![path.as_str()];
-                known.extend(above.iter().map(String::as_str));
-                if session.is_active() && !session.matches_any(&known) {
-                    continue;
-                }
-                if cwd.as_deref_mut().is_some_and(|c| !c.matches(&found)) {
-                    continue;
-                }
-                if sub && !subagents && !(session.is_active() && session.included(&n)) {
-                    continue;
-                }
-                let real = fs::canonicalize(path)
-                    .map_or_else(|_| path.clone(), |p| p.to_string_lossy().into_owned());
-                if seen.insert(real) {
-                    out.push(found);
-                }
+        for path in walk {
+            if !harness::transcript(path.name()) {
+                continue;
+            }
+            let found = Source::under(given, path);
+            let path = &found.path;
+            // An agent's transcript is also known by the conversations
+            // it was dispatched under, wherever its harness keeps it.
+            let above: &[String] = if one || (subagents && !session.is_active()) {
+                &[]
+            } else {
+                &found.opening().above
+            };
+            let sub = !above.is_empty();
+            let mut known = vec![path.as_str()];
+            known.extend(above.iter().map(String::as_str));
+            if session.is_active() && !session.matches_any(&known) {
+                continue;
+            }
+            if cwd.as_deref_mut().is_some_and(|c| !c.matches(&found)) {
+                continue;
+            }
+            if sub && !subagents && !(session.is_active() && session.included(path.name())) {
+                continue;
+            }
+            if seen.insert(path.identity()) {
+                out.push(found);
             }
         }
     }
@@ -142,8 +128,8 @@ pub fn discover(
 /// non-directory entries, then its subdirectories in turn. Unreadable
 /// directories are skipped, and a session's own directory gives only its
 /// transcript. `root` is the place `dir` is in.
-fn walk_dir(root: &Root, dir: &str, cwd: Option<&CwdFilter>, out: &mut Vec<(String, Vec<String>)>) {
-    let Ok(entries) = fs::read_dir(dir) else {
+fn walk_dir(root: &Root, dir: &LocalPath, cwd: Option<&CwdFilter>, out: &mut Vec<LocalPath>) {
+    let Ok(entries) = dir.entries() else {
         return;
     };
     let mut names = Vec::new();
@@ -161,13 +147,12 @@ fn walk_dir(root: &Root, dir: &str, cwd: Option<&CwdFilter>, out: &mut Vec<(Stri
         }
     }
     if let Dir::Session(transcript) = root.dir(dir, &dirs) {
-        let found = transcript.as_deref().and_then(|t| t.rsplit_once('/'));
-        out.extend(found.map(|(dir, name)| (dir.to_owned(), vec![name.to_owned()])));
+        out.extend(transcript);
         return;
     }
-    out.push((dir.to_owned(), names));
+    out.extend(names.iter().map(|n| dir.child(n)));
     for d in dirs {
-        walk_dir(root, &join(dir, &d), cwd, out);
+        walk_dir(root, &dir.child(&d), cwd, out);
     }
 }
 
@@ -209,7 +194,7 @@ pub fn labels(paths: &[Source]) -> HashMap<String, String> {
             k += 1;
         }
         out.insert(
-            paths[i].path.clone(),
+            paths[i].path.to_string(),
             p[p.len().saturating_sub(k)..].join("/"),
         );
     }
@@ -287,11 +272,12 @@ impl Scan<'_> {
     /// `--since`: a record is written after its own timestamp, so a file last
     /// modified before the bound holds none. A day of slack covers clocks
     /// that disagree.
-    fn may_reach_since(&self, path: &str) -> bool {
+    fn may_reach_since(&self, path: &LocalPath) -> bool {
         if self.since.is_empty() {
             return true;
         }
-        let modified = fs::metadata(path)
+        let modified = path
+            .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| jiff::Timestamp::try_from(t).ok())
@@ -302,15 +288,11 @@ impl Scan<'_> {
     /// Every hit in the transcript at `path`; none when it cannot be read.
     #[must_use]
     pub fn file(&self, source: &Source) -> Vec<Found> {
-        let path = source.path.as_str();
         let Ok(blob) = source.read() else {
             return Vec::new();
         };
-        let base = self.labels.get(path).cloned().unwrap_or_else(|| {
-            Path::new(path)
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-        });
+        let label = self.labels.get(source.path.as_str()).cloned();
+        let base = label.unwrap_or_else(|| source.path.name().to_owned());
         let verb = match self.mode {
             Mode::Verb(v) => Some(v),
             Mode::When => Some(Verb::Heard),
@@ -446,7 +428,7 @@ impl Scan<'_> {
         // would run alone at the end.
         let mut order: Vec<(u64, &Source)> = files
             .iter()
-            .map(|&f| (fs::metadata(&f.path).map_or(0, |m| m.len()), f))
+            .map(|&f| (f.path.metadata().map_or(0, |m| m.len()), f))
             .collect();
         order.sort_by_key(|&(n, _)| std::cmp::Reverse(n));
         let next = AtomicUsize::new(0);
@@ -497,20 +479,18 @@ pub fn no_transcripts(roots: &[Root], session: &SessionFilter) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::fs;
 
-    fn paths(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| (*s).to_owned()).collect()
-    }
+    use super::*;
+    use crate::paths::tests::at;
 
     #[test]
     fn labels_are_names_unless_shared() {
-        let p = paths(&["/r/a/x.jsonl", "/r/b/x.jsonl", "/r/a/y.jsonl"]);
-        let p: Vec<Source> = p.into_iter().map(Source::named).collect();
-        let l = labels(&p);
-        assert_eq!(l["/r/a/x.jsonl"], "a/x.jsonl");
-        assert_eq!(l["/r/b/x.jsonl"], "b/x.jsonl");
-        assert_eq!(l["/r/a/y.jsonl"], "y.jsonl");
+        let p = ["/r/a/x.jsonl", "/r/b/x.jsonl", "/r/a/y.jsonl"];
+        let l = labels(&p.map(|p| Source::named(at(p))));
+        assert_eq!(l[at(p[0]).as_str()], "a/x.jsonl");
+        assert_eq!(l[at(p[1]).as_str()], "b/x.jsonl");
+        assert_eq!(l[at(p[2]).as_str()], "y.jsonl");
     }
 
     #[test]
@@ -538,10 +518,7 @@ mod tests {
         let none = session_filter([""; 0], [""; 0]);
         let found = |s: &SessionFilter, all: bool| {
             let found = discover(std::slice::from_ref(&root), s, all, None, &env).unwrap();
-            let mut names: Vec<String> = found
-                .iter()
-                .map(|p| p.path.rsplit('/').next().unwrap().to_owned())
-                .collect();
+            let mut names: Vec<String> = found.iter().map(|p| p.path.name().to_owned()).collect();
             names.sort();
             names
         };

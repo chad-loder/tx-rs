@@ -36,7 +36,7 @@ call.
 | | |
 |---|---|
 | `stats [PATH ...]` | per transcript: calls by tool, errors, wall time, tokens, files read; `--by tool\|file` |
-| `reads [GLOB ...]` | files read and their line ranges, by `Read`, `read_file`, MCP reads, or `cat`/`head`/`sed -n`/`grep` |
+| `reads [GLOB ...]` | files read and their line ranges, by `Read`, `read_file`, MCP reads, or `cat`/`head`/`sed -n`/`grep`, or `Get-Content`/`Select-String` |
 | `errors` | failed tool calls, with the input and the line naming the error |
 
 ## Narrow
@@ -48,15 +48,19 @@ Filter options repeat to add values; each has an `--exclude-` twin.
 | `--this-session` | the conversation `tx` runs in |
 | `-s STR` | a session id or folder containing STR |
 | `--subagents` | also the agents a conversation dispatched |
-| `--cwd GLOB` | conversations started in or below a directory |
+| `--cwd GLOB` | conversations started in or below a directory; `'DIR/**'` for only below. A trailing `/` makes no difference |
 | `--since`, `--until WHEN` | `2026-09-17`, `'2026-09-17 04:18'` (local time), or a duration back from now: `90s`, `1h30m`, `2d`; `--until +15m` counts from `--since` |
-| `--tool GLOB` | tool name, e.g. `Bash`, `'mcp__*'`; `Bash` also names the other agents' shells, and `Read` their file readers |
+| `--tool GLOB` | tool name, e.g. `Bash`, `'mcp__*'`; `Bash` also names `PowerShell` and the other agents' shells, and `Read` their file readers |
 | `--VERB REGEX` | another pattern for that verb, ORed with the first; `--exclude-VERB` drops matches |
 | `-w` | whole words |
 | `-A`, `-B`, `-C N` | context, counted in turns |
 | `--from-line`, `--to-line N` | line bounds inside each transcript |
 | `--harness NAME` | only this harness's transcripts: `claude`, `antigravity`, `codex`; default every harness |
 | `--root DIR` | where to look instead of each harness's own directories |
+
+Windows paths print with `/`, as in `C:/work/app`, and match without regard to
+case. A glob may separate with `\` when it starts with a drive, and always on
+Windows: `--cwd 'C:\work\*'`.
 
 ## Output
 

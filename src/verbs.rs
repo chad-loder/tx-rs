@@ -4,8 +4,6 @@
 //! The scan does everything else: reading files, line and time bounds,
 //! timestamps and row layout.
 
-use std::path::Path;
-
 use regex::Regex;
 use serde_json::Value;
 
@@ -14,6 +12,7 @@ use crate::error::Result;
 use crate::filter::Filter;
 use crate::fnmatch;
 use crate::harness;
+use crate::paths::file_name;
 use crate::pattern::Patterns;
 use crate::record::{
     attached_text, body_attachment, body_message, body_queued, is_user_attachment, sender, truthy,
@@ -175,15 +174,10 @@ fn heard(rec: &Value, q: &Query) -> Vec<Hit> {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("?");
-            let label = file_name(name);
             return vec![Hit {
                 role: "file".into(),
                 text: body.into_owned(),
-                label: if name.ends_with('/') {
-                    String::new()
-                } else {
-                    label
-                },
+                label: file_name(name).to_owned(),
                 ..Hit::default()
             }];
         }
@@ -203,18 +197,11 @@ fn heard(rec: &Value, q: &Query) -> Vec<Hit> {
         hits.extend(kept.map(|(path, held)| Hit {
             role: "file".into(),
             text: held,
-            label: file_name(path),
+            label: file_name(path).to_owned(),
             ..Hit::default()
         }));
     }
     hits
-}
-
-/// The last part of a path.
-fn file_name(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
 fn said(rec: &Value, q: &Query) -> Vec<Hit> {
@@ -351,6 +338,7 @@ mod tests {
     #[case::its_own(&["Bash"], &[], "Bash", true)]
     #[case::a_shell_elsewhere(&["Bash"], &[], "exec_command", true)]
     #[case::and_back(&["run_command"], &[], "Bash", true)]
+    #[case::the_other_shell(&["Bash"], &[], "PowerShell", true)]
     #[case::a_reader_elsewhere(&["read"], &[], "read_file", true)]
     #[case::by_glob(&["exec*"], &[], "run_command", true)]
     #[case::excluded_alike(&[], &["bash"], "exec_command", false)]

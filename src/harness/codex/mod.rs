@@ -42,15 +42,14 @@
 mod refusals;
 
 use std::borrow::Cow;
-use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
 use super::{
     COMPRESSED, Dir, Harness, Launch, Lines, Opening, Started, Tools, Translate, first_line, shape,
 };
-use crate::paths::{self, Env, join};
-use crate::shell::{Shell, status_after};
+use crate::paths::{self, Env, LocalPath, RecordedPath, join};
+use crate::shell::{Shell, Syntax, status_after};
 
 /// How a thread's file name starts.
 const ROLLOUT: &str = "rollout-";
@@ -146,7 +145,7 @@ pub static HARNESS: Harness = Harness {
     opening,
     translator: |thread| {
         Some(Box::new(Rollout {
-            cwd: thread.opening().started.clone(),
+            cwd: thread.opening().started.as_ref().map(ToString::to_string),
         }))
     },
 };
@@ -163,6 +162,7 @@ pub static EXEC_COMMAND: Shell = Shell {
             header.find_map(|line| status_after(line, "Process exited with code "))?;
         (after == "\n").then_some(status)
     },
+    syntax: Syntax::Native,
 };
 
 /// How the type of every item that is a call ends, in its raw line.
@@ -178,7 +178,7 @@ fn roots(env: &dyn Env) -> Vec<String> {
     let all = THREADS.map(|d| join(&home, d));
     let found: Vec<String> = all
         .iter()
-        .filter(|d| Path::new(d).is_dir())
+        .filter(|d| paths::arg_path(d, &env).is_ok_and(|p| p.is_dir()))
         .cloned()
         .collect();
     if found.is_empty() {
@@ -189,7 +189,7 @@ fn roots(env: &dyn Env) -> Vec<String> {
 }
 
 /// What the first line of the thread at `path` says of it.
-fn meta(path: &str) -> Option<Map<String, Value>> {
+fn meta(path: &LocalPath) -> Option<Map<String, Value>> {
     match serde_json::from_slice(&first_line(path)?).ok()? {
         Value::Object(mut line) => match line.remove("payload")? {
             Value::Object(meta) => Some(meta),
@@ -201,9 +201,9 @@ fn meta(path: &str) -> Option<Map<String, Value>> {
 
 /// What the thread at `path` says of itself: where it started, and the
 /// threads above it.
-fn opening(path: &str) -> Opening {
+fn opening(path: &LocalPath) -> Opening {
     meta(path).map_or_else(Opening::default, |meta| Opening {
-        started: meta.get("cwd").and_then(Value::as_str).map(paths::nfc),
+        started: RecordedPath::read(&paths::nfc(text(&meta, "cwd")), None),
         above: above(&meta),
     })
 }
@@ -460,7 +460,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::harness::Reader;
     use crate::kinds::Classifier;
-    use crate::paths::tests::env;
+    use crate::paths::tests::{at, env, rec, s};
     use crate::record::body_message;
 
     const AT: &str = "2026-12-13T05:29:43.864Z";
@@ -773,10 +773,10 @@ pub(crate) mod tests {
         );
         let path = dir.path().join("rollout-2026-12-12T21-29-43-t.jsonl.zst");
         fs::write(&path, packed).unwrap();
-        let source = crate::harness::Source::named(path.to_string_lossy());
+        let source = crate::harness::Source::named(at(path));
         assert_eq!(source.harness.name, "codex");
         assert_eq!(source.read().unwrap(), plain.as_bytes());
-        assert_eq!(source.opening().started.as_deref(), Some("/srv/work"));
+        assert_eq!(source.opening().started, Some(rec("/srv/work")));
         assert!(source.logical().ends_with("-t.jsonl"));
     }
 
@@ -786,15 +786,14 @@ pub(crate) mod tests {
         let path = dir.path().join("rollout-2026-12-12T21-29-43-t.jsonl");
         let first = line("session_meta", &json!({"id": "t", "cwd": "/srv/work"}));
         fs::write(&path, format!("{first}\n{}\n", message("user", &[]))).unwrap();
-        let path = path.to_string_lossy();
-        assert_eq!(opening(&path).started.as_deref(), Some("/srv/work"));
-        assert_eq!(opening("/nowhere"), Opening::default());
+        assert_eq!(opening(&at(path)).started, Some(rec("/srv/work")));
+        assert_eq!(opening(&at("/nowhere")), Opening::default());
     }
 
     #[test]
     fn threads_are_under_the_codex_home() {
         let home = tempfile::tempdir().unwrap();
-        let at = |d: &str| join(&home.path().to_string_lossy(), d);
+        let at = |d: &str| join(&s(home.path()), d);
         let env = env(&[("CODEX_HOME", &at(""))]);
         assert_eq!(roots(&env), [at("sessions")]);
         for d in THREADS {

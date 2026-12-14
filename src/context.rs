@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
-use std::path::Path;
 use std::sync::LazyLock;
 
 use jiff::tz::TimeZone;
@@ -21,7 +20,7 @@ use crate::encode::{self, quote};
 use crate::error::{Error, Result};
 use crate::harness::{self, Root, Source};
 use crate::kinds::{self, Classifier};
-use crate::paths::{self, Env};
+use crate::paths::{self, Env, LocalPath};
 use crate::record::{body_attachment, body_message, body_queued, result_text, truthy};
 use crate::render::{Line, Row, Schema, cut, field};
 use crate::{clock, search};
@@ -153,7 +152,7 @@ pub fn render_context(
             .filter(|v| truthy(v))
             .map(|v| encode::text(v).into_owned())
             .unwrap_or_default();
-        let base = filename.rsplit('/').next().unwrap_or("");
+        let base = paths::file_name(&filename);
         let label = if base.is_empty() { "file" } else { base };
         let body = body_attachment(rec);
         if body.trim().is_empty() || body == "null" || body == "None" {
@@ -347,15 +346,16 @@ pub fn resolve_transcript(
     env: &impl Env,
 ) -> Result<Vec<Source>> {
     let p = paths::expand_user(name, env);
+    let p = paths::slashed(&p);
     if let Ok(given) = paths::arg_path(name, env)
-        && Path::new(&given).is_file()
+        && given.is_file()
     {
         return Ok(vec![Source::named(given)]);
     }
     for r in roots {
         let top = paths::arg_path(&r.path, env)?;
-        let q = paths::join(&top, &p);
-        if Path::new(&top).is_dir() && Path::new(&q).is_file() {
+        let q = LocalPath::read(&p, Some(&top)).filter(LocalPath::is_file);
+        if let Some(q) = q.filter(|_| top.is_dir()) {
             return Ok(vec![Source::under(r, q)]);
         }
     }
@@ -366,7 +366,7 @@ pub fn resolve_transcript(
         .filter(|f| paths::normpath(&f.logical()).ends_with(&want))
         .cloned()
         .collect();
-    if !exact.is_empty() || name.contains('/') {
+    if !exact.is_empty() || p.contains('/') {
         return Ok(exact);
     }
     Ok(files
@@ -729,7 +729,7 @@ pub fn label_paths(files: &[Source]) -> Located {
     let labels = search::labels(files);
     files
         .iter()
-        .map(|f| (labels[&f.path].clone(), f.clone()))
+        .map(|f| (labels[f.path.as_str()].clone(), f.clone()))
         .collect()
 }
 
@@ -761,7 +761,7 @@ mod tests {
             said.to_owned(),
         ];
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-        let source = Source::named(path.to_string_lossy());
+        let source = Source::named(paths::tests::at(path));
         let model = |line: u64| {
             let raw = line_of(&source, line).unwrap();
             record_at(&source, line, &raw).unwrap()["message"]["model"].clone()

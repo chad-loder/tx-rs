@@ -130,7 +130,7 @@ pub fn main<E: Env>(
     match sub {
         "files" => {
             let mut found = ctx.discover()?;
-            found.sort_by(|a, b| a.path.cmp(&b.path));
+            found.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
             for p in &found {
                 writeln!(out, "{}", p.path).map_err(write_err)?;
             }
@@ -726,7 +726,7 @@ fn tooling<E: Env>(
         writeln!(err, "tx: {msg}").map_err(write_err)?;
         return Ok(1);
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
     let bounds = tools::Bounds {
         since: ctx.since,
         until: ctx.until,

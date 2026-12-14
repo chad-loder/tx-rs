@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use crate::encode;
+use crate::paths::RecordedPath;
 
 /// Markers of harness text that arrives as a `user` record but is not the
 /// user's. Text holding any of them anywhere is the harness's.
@@ -145,7 +146,7 @@ pub fn attached_text(rec: &Value) -> impl Iterator<Item = (&str, String)> {
             return None;
         }
         let path = b.get("path")?.as_str()?;
-        let held = std::fs::read(path).ok()?;
+        let held = RecordedPath::read(path, None)?.local()?.bytes().ok()?;
         Some((path, String::from_utf8_lossy(&held).into_owned()))
     })
 }

@@ -23,6 +23,7 @@ aho-corasick = "1.1"
 jiff = "1.1"
 mimalloc = { version = "0.1", default-features = false }
 memchr = "2.7"
+percent-encoding = "2.3"
 regex = "1.12"
 # The literal prefixes of a pattern, for the line prefilter.
 regex-syntax = "0.8"
@@ -34,14 +35,16 @@ thiserror = "2.0"
 unicode-normalization = "0.1"
 # General categories: which characters error messages print as escapes.
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+# Antigravity's lists of its conversations, for --cwd.
+prost = { version = "0.14.6", default-features = false, features = ["derive"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
 # Only for restoring SIGPIPE to its default disposition, which Rust's runtime
 # sets to SIG_IGN and std offers no stable way to undo.
 libc = "0.2"
 # Safe wrappers for the F_GETPATH true-case lookup and the password database.
 nix = { version = "0.32.0", default-features = false, features = ["fs", "user"] }
-# Antigravity's lists of its conversations, for --cwd.
-prost = { version = "0.14.6", default-features = false, features = ["derive"] }
-ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 assert_cmd = "2.2"
@@ -80,3 +83,7 @@ strip = true
 pkg-url = "{ repo }/releases/download/v{ version }/tx-v{ version }-{ target }.tar.gz"
 bin-dir = "tx-v{ version }-{ target }/{ bin }{ binary-ext }"
 pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.'cfg(windows)']
+pkg-url = "{ repo }/releases/download/v{ version }/tx-v{ version }-{ target }.zip"
+pkg-fmt = "zip"
