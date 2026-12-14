@@ -1,0 +1,55 @@
+name: Winget audit
+
+# Anyone can propose a change to a winget package, so this compares what winget
+# installs with what the release workflow signed. A failed run means users may
+# be getting something else. It holds no credential that can write.
+on:
+  schedule:
+    - cron: "17 5,17 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: winget-audit
+
+jobs:
+  audit:
+    name: Compare winget with the signed releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Require every manifest to install a signed release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/release.yml
+          MANIFESTS: repos/microsoft/winget-pkgs/contents/manifests/c/ChadLoder/tx
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          if ! versions=$(gh api "$MANIFESTS" --jq '.[].name' 2> api.err); then
+            grep -q 'HTTP 404' api.err || { cat api.err; exit 1; }
+            echo "::notice::ChadLoder.tx is not in winget"
+            exit 0
+          fi
+          for version in $versions; do
+            [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected entry $version"
+            gh api "$MANIFESTS/$version/ChadLoder.tx.installer.yaml" \
+              -H 'Accept: application/vnd.github.raw' > manifest.yaml
+            # A dependency installs another package beside the signed archive.
+            [[ $(yq '[.. | select(tag == "!!map") | select(has("Dependencies"))] | length' manifest.yaml) == 0 ]] \
+              || fail "$version declares dependencies"
+            installers=$(yq -r '.Installers[] | .InstallerUrl + " " + .InstallerSha256' manifest.yaml)
+            [[ -n $installers ]] || fail "$version lists no installers"
+            while read -r url sha; do
+              prefix="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/tx-v$version-"
+              [[ $url == "$prefix"*.zip ]] || fail "$version installs $url"
+              curl -fsSL --proto '=https' -o archive.zip "$url"
+              echo "${sha,,}  archive.zip" | sha256sum --check --quiet || fail "$version: wrong hash for $url"
+              gh attestation verify archive.zip --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$SIGNER_WORKFLOW" --source-ref "refs/tags/v$version" \
+                --deny-self-hosted-runners < /dev/null || fail "$version: $url is not signed"
+            done <<< "$installers"
+            echo "$version: every installer is a signed release archive"
+          done
