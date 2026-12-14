@@ -28,6 +28,10 @@ cargo install --locked tx-rs   # compiles from source
 cargo binstall tx-rs           # downloads the release binary
 ```
 
+On Windows, either command works. Without Rust, download the x64 or arm64 zip
+from the [latest release](https://github.com/chad-loder/tx-rs/releases/latest)
+and put `tx.exe` on your `PATH`.
+
 Then tell your agent about it in its instructions file (`~/.claude/CLAUDE.md`,
 `AGENTS.md` and the like):
 
