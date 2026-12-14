@@ -24,14 +24,13 @@
 //! functions, and any segment `shlex` cannot split.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
-use super::{Range, Read, resolve};
-use crate::paths::Env;
+use super::{Range, Read, known};
+use crate::paths::{Env, RecordedPath};
 use crate::record::is_space;
 
 fn re(pattern: &str) -> Regex {
@@ -391,7 +390,7 @@ fn has(opts: &[(String, String)], names: &[&str]) -> bool {
 }
 
 /// Files and the line ranges each is read over.
-type Reads = (Vec<String>, Vec<Range>);
+pub(super) type Reads = (Vec<String>, Vec<Range>);
 
 /// A head/tail count: its sign (`+`, `-` or none) and its number.
 fn count(val: &str) -> Option<(Option<char>, i64)> {
@@ -587,15 +586,15 @@ const RG_LONG: &[&str] = &[
     "regex-size-limit",
 ];
 
-/// Whether a searched path is a file: it is one on disk, or, when it no
-/// longer exists, its name has an extension.
-fn is_file(path: &str) -> bool {
-    let p = Path::new(path);
-    if p.exists() {
+/// Whether a searched path is a file: it is one on disk, or, when it is not
+/// there or not safe to look for, its name has an extension.
+pub(super) fn is_file(path: &RecordedPath) -> bool {
+    if let Some(p) = path.local()
+        && p.exists()
+    {
         return p.is_file();
     }
-    let base = path.rsplit('/').next().unwrap_or(path);
-    !path.ends_with('/') && base.trim_start_matches('.').contains('.')
+    path.name().trim_start_matches('.').contains('.')
 }
 
 fn search(words: &[String], rg: bool) -> Option<Reads> {
@@ -614,6 +613,22 @@ fn search(words: &[String], rg: bool) -> Option<Reads> {
     Some((operands, vec![(None, None)]))
 }
 
+/// The programs that search files or whole directories alike.
+pub(super) const SEARCHERS: [&str; 4] = ["grep", "egrep", "fgrep", "rg"];
+
+/// What the program `prog` reads given `args`; `None` when it reads nothing
+/// its arguments tell.
+pub(super) fn program(prog: &str, args: &[String]) -> Option<Reads> {
+    match prog {
+        "cat" => Some((getopt(args, "", &[]).1, vec![(None, None)])),
+        "head" | "tail" => Some(head_tail(args, prog == "tail")),
+        "sed" | "gsed" => sed(args),
+        "awk" | "gawk" | "mawk" | "nawk" => awk(args),
+        _ if SEARCHERS.contains(&prog) => search(args, prog == "rg"),
+        _ => None,
+    }
+}
+
 // Text that cannot name a reader is not split: shlex dominates the cost.
 const READER: &str = r"\b(?:cat|head|tail|g?sed|[gmn]?awk|[ef]?grep|rg)\b";
 static READER_RX: LazyLock<Regex> = LazyLock::new(|| re(READER));
@@ -621,13 +636,16 @@ static READER_OR_CD: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"{READER}|\
 
 /// Every file a shell command reads, as far as its text shows; relative
 /// paths resolve against `cwd`.
-pub fn shell_reads(cmd: &str, cwd: Option<&str>, env: &impl Env) -> Vec<Read> {
+pub fn shell_reads(cmd: &str, cwd: Option<&RecordedPath>, env: &impl Env) -> Vec<Read> {
     let mut out = Vec::new();
     if !READER_RX.is_match(cmd) {
         return out;
     }
-    let mut cwds: HashMap<Vec<usize>, Option<String>> =
-        HashMap::from([(Vec::new(), cwd.map(str::to_owned))]);
+    let resolve = |path: &str, here: Option<&RecordedPath>| {
+        RecordedPath::read_in_shell(&known(path, env)?, here)
+    };
+    let mut cwds: HashMap<Vec<usize>, Option<RecordedPath>> =
+        HashMap::from([(Vec::new(), cwd.cloned())]);
     for seg in split_commands(cmd) {
         if seg.inputs.is_empty() && !READER_OR_CD.is_match(&seg.text) {
             continue;
@@ -650,23 +668,15 @@ pub fn shell_reads(cmd: &str, cwd: Option<&str>, env: &impl Env) -> Vec<Read> {
                 .iter()
                 .find(|w| !w.starts_with('-'))
                 .map_or("~", String::as_str);
-            cwds.insert(seg.scope.clone(), resolve(target, here.as_deref(), env));
+            cwds.insert(seg.scope.clone(), resolve(target, here.as_ref()));
             continue;
         }
-        let searching = matches!(prog, "grep" | "egrep" | "fgrep" | "rg");
-        let parsed = match prog {
-            "cat" => Some((getopt(&words[1..], "", &[]).1, vec![(None, None)])),
-            "head" | "tail" => Some(head_tail(&words[1..], prog == "tail")),
-            "sed" | "gsed" => sed(&words[1..]),
-            "awk" | "gawk" | "mawk" | "nawk" => awk(&words[1..]),
-            _ if searching => search(&words[1..], prog == "rg"),
-            _ => None,
-        };
-        let Some((files, ranges)) = parsed else {
+        let searching = SEARCHERS.contains(&prog);
+        let Some((files, ranges)) = program(prog, &words[1..]) else {
             continue;
         };
         for f in files.iter().chain(&seg.inputs) {
-            let Some(path) = resolve(f, here.as_deref(), env) else {
+            let Some(path) = resolve(f, here.as_ref()) else {
                 continue;
             };
             if searching && !is_file(&path) {
@@ -688,15 +698,32 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::paths::tests::env;
+    use crate::paths::tests::{env, rec};
 
     type Row = (&'static str, Option<i64>, Option<i64>);
 
     fn reads(cmd: &str) -> Vec<(String, Option<i64>, Option<i64>)> {
-        shell_reads(cmd, Some("/w"), &env(&[("HOME", "/home/u")]))
+        reads_in("/w", cmd)
+    }
+
+    fn reads_in(cwd: &str, cmd: &str) -> Vec<(String, Option<i64>, Option<i64>)> {
+        shell_reads(cmd, Some(&rec(cwd)), &env(&[("HOME", "/home/u")]))
             .into_iter()
-            .map(|r| (r.path, r.start, r.end))
+            .map(|r| (r.path.to_string(), r.start, r.end))
             .collect()
+    }
+
+    #[rstest]
+    #[case("cat a", &["D:/w/a"])]
+    #[case("cat /c/x/a", &["C:/x/a"])]
+    #[case(r#"cat "C:\x\a""#, &["C:/x/a"])]
+    #[case(r"cat C:\\x\\a", &["C:/x/a"])]
+    #[case::backslashes_lost(r"cat C:\x\a", &[])]
+    #[case("cd /c/x && cat a", &["C:/x/a"])]
+    #[case::own_mounts("cat /tmp/a", &["/tmp/a"])]
+    fn a_posix_shell_on_windows(#[case] cmd: &str, #[case] want: &[&str]) {
+        let got: Vec<String> = reads_in(r"D:\w", cmd).into_iter().map(|r| r.0).collect();
+        assert_eq!(got, want);
     }
 
     #[rstest]
@@ -739,7 +766,7 @@ mod tests {
         assert_eq!(
             got,
             [Read {
-                path: "/abs/b".into(),
+                path: rec("/abs/b"),
                 start: None,
                 end: None,
                 via: "cat".into(),

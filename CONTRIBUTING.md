@@ -30,4 +30,4 @@ them. Change them on purpose, with a test.
 just check
 ```
 
-CI runs the same command on Linux and macOS.
+CI runs the same command on Linux, macOS and Windows.

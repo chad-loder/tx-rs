@@ -11,6 +11,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::harness;
+use crate::paths::{RecordedPath, Style};
 
 /// Bash reports a failed command as a result whose text starts this way.
 static EXIT_LEAD: LazyLock<Regex> = LazyLock::new(|| {
@@ -56,6 +57,17 @@ pub fn strip_exit_trailer(text: &str) -> Cow<'_, str> {
 /// Reads a command's exit status from a tool result's text.
 pub type ExitParser = fn(&str) -> Option<i64>;
 
+/// Whose syntax a shell tool's commands are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syntax {
+    /// A POSIX shell's, on every system.
+    Posix,
+    /// PowerShell's, on every system.
+    PowerShell,
+    /// The system's own shell's: PowerShell's on Windows, else POSIX.
+    Native,
+}
+
 /// How one shell-like tool lays out its input and its result.
 #[derive(Debug)]
 pub struct Shell {
@@ -66,6 +78,8 @@ pub struct Shell {
     pub cwd: Option<&'static str>,
     /// Reads the status from result text.
     pub exit: ExitParser,
+    /// Whose syntax its commands are in.
+    pub syntax: Syntax,
 }
 
 impl Shell {
@@ -79,16 +93,24 @@ impl Shell {
     /// one and the input names it, else `default`. One named relatively is
     /// under `default`.
     #[must_use]
-    pub fn cwd_of<'a>(&self, args: &'a Value, default: Option<&'a str>) -> Option<Cow<'a, str>> {
+    pub fn cwd_of(&self, args: &Value, default: Option<&RecordedPath>) -> Option<RecordedPath> {
         let own = self
             .cwd
             .and_then(|key| args.get(key))
             .and_then(Value::as_str);
-        match (own, default) {
-            (Some(own), Some(under)) if !own.starts_with('/') => Some(Cow::Owned(
-                crate::paths::normpath(&crate::paths::join(under, own)),
-            )),
-            (own, _) => own.or(default).map(Cow::Borrowed),
+        match own {
+            Some(own) => RecordedPath::read(own, default),
+            None => default.cloned(),
+        }
+    }
+
+    /// Whether a command run in `cwd` is PowerShell's.
+    #[must_use]
+    pub fn is_powershell(&self, cwd: Option<&RecordedPath>) -> bool {
+        match self.syntax {
+            Syntax::Posix => false,
+            Syntax::PowerShell => true,
+            Syntax::Native => cwd.is_some_and(|dir| dir.style() == Style::Windows),
         }
     }
 }
@@ -98,6 +120,7 @@ pub static LEAN_CTX: Shell = Shell {
     command: "command",
     cwd: Some("cwd"),
     exit: exit_trailer,
+    syntax: Syntax::Posix,
 };
 
 /// The shell tools each harness has, by name.
@@ -135,11 +158,13 @@ mod tests {
 
     use super::*;
     use crate::harness::antigravity::RUN_COMMAND;
-    use crate::harness::claude::BASH;
+    use crate::harness::claude::{BASH, POWERSHELL};
     use crate::harness::codex::EXEC_COMMAND;
+    use crate::paths::tests::rec;
 
     #[rstest]
     #[case("Bash", Some(&BASH))]
+    #[case("PowerShell", Some(&POWERSHELL))]
     #[case("run_command", Some(&RUN_COMMAND))]
     #[case("exec_command", Some(&EXEC_COMMAND))]
     #[case("mcp__lean-ctx__ctx_shell", Some(&LEAN_CTX))]
@@ -178,7 +203,20 @@ mod tests {
     #[case::relative_is_under_the_default(&EXEC_COMMAND, json!({"cmd": "ls", "workdir": "sub"}), "/w/sub")]
     #[case::bash_has_no_cwd_input(&BASH, json!({"command": "ls", "cwd": "/w/sub"}), "/w")]
     fn cwd_of(#[case] spec: &Shell, #[case] args: Value, #[case] want: &str) {
-        assert_eq!(spec.cwd_of(&args, Some("/w")).as_deref(), Some(want));
+        assert_eq!(spec.cwd_of(&args, Some(&rec("/w"))), Some(rec(want)));
+    }
+
+    #[rstest]
+    #[case(&BASH, r"C:\w", false)]
+    #[case(&POWERSHELL, "/w", true)]
+    #[case(&EXEC_COMMAND, r"C:\w", true)]
+    #[case(&EXEC_COMMAND, "/w", false)]
+    fn powershell_by_tool_and_directory(
+        #[case] spec: &Shell,
+        #[case] cwd: &str,
+        #[case] want: bool,
+    ) {
+        assert_eq!(spec.is_powershell(Some(&rec(cwd))), want);
     }
 
     #[rstest]

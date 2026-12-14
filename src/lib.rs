@@ -4,6 +4,11 @@
 //! [`run`] is the whole program; `main` only calls it. The modules are public
 //! so tests and benches reach the same code the binary runs.
 
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests make the files they read")
+)]
+
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -104,7 +109,11 @@ where
     let mut input = std::io::stdin().lock();
     let result = app::main(a, &world, &mut input, &mut out, &mut std::io::stderr());
     let flushed = out.flush();
+    let closed = |e: &std::io::Error| e.kind() == std::io::ErrorKind::BrokenPipe;
     match (result, flushed) {
+        // The reader of the output has what it wanted, as under `| head`.
+        (Err(error::Error::Io { source, .. }), _) if closed(&source) => ExitCode::SUCCESS,
+        (Ok(_), Err(e)) if closed(&e) => ExitCode::SUCCESS,
         (Err(e), _) => fail(&e),
         (Ok(_), Err(e)) => fail(&e),
         (Ok(code), Ok(())) => ExitCode::from(code),
@@ -123,6 +132,9 @@ fn env_int(env: &impl paths::Env, key: &str, default: i64) -> i64 {
 /// and a thread on an efficiency core makes the whole run wait for it.
 fn default_jobs() -> usize {
     let fallback = || std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    if !cfg!(target_os = "macos") {
+        return fallback();
+    }
     std::process::Command::new("sysctl")
         .args(["-n", "hw.perflevel0.logicalcpu"])
         .stderr(std::process::Stdio::null())
@@ -135,9 +147,11 @@ fn default_jobs() -> usize {
 }
 
 /// Restores the default SIGPIPE disposition, so `tx … | head` ends quietly
-/// instead of failing on a write to a closed pipe.
+/// instead of failing on a write to a closed pipe. Does nothing on Windows,
+/// which has no such signal.
 #[allow(unsafe_code, reason = "libc::signal has no safe wrapper in std")]
 pub fn restore_sigpipe() {
+    #[cfg(unix)]
     // SAFETY: called once at startup, before any thread exists.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);

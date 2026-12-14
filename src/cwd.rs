@@ -20,13 +20,13 @@ use std::collections::HashMap;
 use regex::Regex;
 
 use crate::error::Result;
-use crate::glob::{canonical_glob, is_literal, path_regex};
+use crate::glob::{PathGlob, canonical_globs, is_literal};
 use crate::harness::{self, Harness, Source, Started};
-use crate::paths::Env;
+use crate::paths::{Env, LocalPath, RecordedPath};
 
 #[derive(Debug)]
 struct Glob {
-    path: Regex,
+    path: PathGlob,
     /// The folder names it can select, for each harness that names folders
     /// for directories.
     folders: HashMap<&'static str, Regex>,
@@ -34,17 +34,16 @@ struct Glob {
 }
 
 impl Glob {
-    fn new(arg: &str, env: &impl Env) -> Result<Self> {
-        let g = canonical_glob(arg, env)?;
+    fn new(g: &str) -> Result<Self> {
         let folders = harness::ALL
             .iter()
             .filter_map(|h| Some((h.name, h.launch.folders.as_ref()?)))
-            .map(|(name, folders)| Ok((name, (folders.names)(&g)?)))
+            .map(|(name, folders)| Ok((name, (folders.names)(g)?)))
             .collect::<Result<_>>()?;
         Ok(Self {
-            path: path_regex(&g)?,
+            path: PathGlob::new(g)?,
             folders,
-            literal: is_literal(&g),
+            literal: is_literal(g),
         })
     }
 
@@ -72,7 +71,7 @@ fn decides(harness: &Harness, name: &str) -> bool {
 
 /// What a harness's record of where its conversations started lists: each
 /// conversation's directories, by its key there.
-type Listed = HashMap<String, Vec<String>>;
+type Listed = HashMap<String, Vec<RecordedPath>>;
 
 /// Include and exclude globs over a conversation's starting directory.
 #[derive(Debug, Default)]
@@ -80,7 +79,7 @@ pub struct CwdFilter {
     includes: Vec<Glob>,
     excludes: Vec<Glob>,
     /// Each record read, by where it is.
-    read: HashMap<String, Listed>,
+    read: HashMap<LocalPath, Listed>,
 }
 
 impl CwdFilter {
@@ -91,10 +90,15 @@ impl CwdFilter {
     /// When a glob is relative and the working directory cannot be read, or
     /// its regex exceeds the `regex` crate's size limit.
     pub fn new<S: AsRef<str>>(includes: &[S], excludes: &[S], env: &impl Env) -> Result<Self> {
-        let compile = |gs: &[S]| {
-            gs.iter()
-                .map(|g| Glob::new(g.as_ref(), env))
-                .collect::<Result<Vec<_>>>()
+        // Any form of a directory selects it, as any include or exclude does.
+        let compile = |gs: &[S]| -> Result<Vec<Glob>> {
+            let mut out = Vec::new();
+            for g in gs {
+                for form in canonical_globs(g.as_ref(), env)? {
+                    out.push(Glob::new(&form)?);
+                }
+            }
+            Ok(out)
         };
         Ok(Self {
             includes: compile(includes)?,
@@ -145,7 +149,7 @@ impl CwdFilter {
             .as_ref()
             .map(|f| (f.of)(path))
             .filter(|name| decides(harness, name));
-        let mut started: Option<Vec<String>> = None;
+        let mut started: Option<Vec<RecordedPath>> = None;
         let mut selects = |g: &Glob| {
             if let Some(name) = &folder {
                 if !g.admits(harness, name) {
@@ -167,7 +171,7 @@ impl CwdFilter {
 
 /// The directories the conversation of `source` started in, as its harness
 /// tells; none when nothing says. `read` keeps each record read.
-fn directories(read: &mut HashMap<String, Listed>, source: &Source) -> Vec<String> {
+fn directories(read: &mut HashMap<LocalPath, Listed>, source: &Source) -> Vec<RecordedPath> {
     match source.harness.launch.started {
         Started::Itself => source.opening().started.iter().cloned().collect(),
         Started::Recorded { entry, read: list } => {
@@ -175,7 +179,7 @@ fn directories(read: &mut HashMap<String, Listed>, source: &Source) -> Vec<Strin
                 return Vec::new();
             };
             read.entry(place)
-                .or_insert_with_key(|place| list(place))
+                .or_insert_with_key(list)
                 .get(&key)
                 .cloned()
                 .unwrap_or_default()
@@ -194,14 +198,24 @@ mod tests {
     use crate::harness::claude::SUBAGENT_DIR;
     use crate::harness::claude::layout::sanitize_path;
     use crate::paths::canonical_path;
-    use crate::paths::tests::env;
+    use crate::paths::tests::{at, env};
+
+    /// An absolute path, or the folder name of one, as it is on this
+    /// machine: on Windows `/x` is `C:/x` and `-x` is `C--x`.
+    fn here(text: &str) -> String {
+        match text.as_bytes().first() {
+            Some(b'/') if cfg!(windows) => format!("C:{text}"),
+            Some(b'-') if cfg!(windows) => format!("C-{text}"),
+            _ => text.to_owned(),
+        }
+    }
 
     fn long_dir() -> String {
-        format!("/srv/{}", "l".repeat(250))
+        here(&format!("/srv/{}", "l".repeat(250)))
     }
 
     fn user(cwd: &str) -> String {
-        serde_json::json!({"type": "user", "message": "hi", "cwd": cwd}).to_string()
+        serde_json::json!({"type": "user", "message": "hi", "cwd": here(cwd)}).to_string()
     }
 
     /// A transcript whose first `cwd` is `start_dir`, after `lead` lines.
@@ -213,7 +227,7 @@ mod tests {
     }
 
     fn write(root: &Path, rel: &str, content: &str) {
-        let p = root.join(rel);
+        let p = root.join(here(rel));
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, content).unwrap();
     }
@@ -263,10 +277,10 @@ mod tests {
             }
             let path = path.to_str().unwrap();
             let jsonl = Path::new(&name).extension().is_some_and(|e| e == "jsonl");
-            if !jsonl || (filter.is_active() && !filter.matches(&Source::named(path))) {
+            if !jsonl || (filter.is_active() && !filter.matches(&Source::named(at(path)))) {
                 continue;
             }
-            if !subagents && path.split('/').any(|p| p == SUBAGENT_DIR) {
+            if !subagents && path.split(['/', '\\']).any(|p| p == SUBAGENT_DIR) {
                 continue;
             }
             out.push(name);
@@ -299,7 +313,8 @@ mod tests {
     }
 
     fn filter(includes: &[&str], excludes: &[&str]) -> CwdFilter {
-        CwdFilter::new(includes, excludes, &env(&[])).unwrap()
+        let here = |globs: &[&str]| -> Vec<String> { globs.iter().map(|g| here(g)).collect() };
+        CwdFilter::new(&here(includes), &here(excludes), &env(&[])).unwrap()
     }
 
     // --- CwdFilter ---
@@ -324,7 +339,7 @@ mod tests {
         #[case] name: &str,
         #[case] want: bool,
     ) {
-        assert_eq!(filter(includes, excludes).prunable(None, name), want);
+        assert_eq!(filter(includes, excludes).prunable(None, &here(name)), want);
     }
 
     #[rstest]
@@ -371,8 +386,8 @@ mod tests {
     fn app_tree(tmp: &Path) -> (std::path::PathBuf, std::path::PathBuf, String) {
         let work = tmp.join("work");
         fs::create_dir_all(work.join("app/web")).unwrap();
-        let s =
-            sanitize_path(&canonical_path(work.join("app").to_str().unwrap(), &env(&[])).unwrap());
+        let app = canonical_path(work.join("app").to_str().unwrap(), &env(&[])).unwrap();
+        let s = sanitize_path(app.as_str());
         let root = tmp.join("projects");
         let folders = [
             ("app", s.clone()),
@@ -417,7 +432,7 @@ mod tests {
         let mut listed = Vec::new();
         files(&root, &mut f, false, &mut listed);
         assert!(listed.contains(&s));
-        assert!(!listed.iter().any(|n| n == "-srv-app"));
+        assert!(!listed.contains(&here("-srv-app")));
         assert!(!listed.contains(&format!("{s}le")));
     }
 
@@ -427,29 +442,29 @@ mod tests {
         assert!(
             !["-", "-srv-app", "shared"]
                 .iter()
-                .any(|n| f.prunable(None, n))
+                .any(|n| f.prunable(None, &here(n)))
         );
     }
 
     #[test]
     fn hashed_folder_names_are_never_pruned() {
-        let long_dir = format!("/srv/{}", "d".repeat(250));
+        let long_dir = here(&format!("/srv/{}", "d".repeat(250)));
         let f = filter(&[&long_dir], &[]);
         assert!(
             !f.prunable(None, &sanitize_path(&long_dir)),
             "cut and hashed: read instead"
         );
         assert!(!f.prunable(None, &sanitize_path(&format!("{long_dir}/x"))));
-        assert!(f.prunable(None, &format!("-srv-{}", "e".repeat(40))));
+        assert!(f.prunable(None, &here(&format!("-srv-{}", "e".repeat(40)))));
     }
 
     #[test]
     fn a_folder_is_pruned_by_the_naming_of_the_harness_that_keeps_it() {
         let f = filter(&["/srv/app"], &[]);
-        let name = "-srv-other";
-        assert!(f.prunable(None, name));
-        assert!(f.prunable(Some(&harness::claude::HARNESS), name));
-        assert!(!f.prunable(Some(&harness::antigravity::HARNESS), name));
+        let name = here("-srv-other");
+        assert!(f.prunable(None, &name));
+        assert!(f.prunable(Some(&harness::claude::HARNESS), &name));
+        assert!(!f.prunable(Some(&harness::antigravity::HARNESS), &name));
     }
 
     #[test]

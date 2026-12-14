@@ -6,13 +6,12 @@
 //! out, so tx never finds its own command line.
 
 use std::collections::HashSet;
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 use serde_json::Value;
 
 use crate::harness::Source;
+use crate::paths::LocalPath;
 
 /// Bytes read back from the end of a transcript; a turn's pending calls fit.
 pub const TAIL: u64 = 1 << 18;
@@ -24,7 +23,7 @@ pub const TAIL: u64 = 1 << 18;
 /// or a prompt, ends the turn's tail. A file that cannot be read has none.
 #[must_use]
 pub fn pending_calls(source: &Source) -> HashSet<String> {
-    let Ok((tail, size)) = read_tail(Path::new(&source.path)) else {
+    let Ok((tail, size)) = read_tail(&source.path) else {
         return HashSet::new();
     };
     // The first line may be cut mid-record when the read starts past byte 0.
@@ -54,8 +53,8 @@ pub fn pending_calls(source: &Source) -> HashSet<String> {
 }
 
 /// The last [`TAIL`] bytes of `path`, and the file's size.
-fn read_tail(path: &Path) -> std::io::Result<(Vec<u8>, u64)> {
-    let mut fh = File::open(path)?;
+fn read_tail(path: &LocalPath) -> std::io::Result<(Vec<u8>, u64)> {
+    let mut fh = path.open()?;
     let size = fh.seek(SeekFrom::End(0))?;
     fh.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
     let mut tail = Vec::new();
@@ -91,11 +90,12 @@ pub fn calls_in(rec: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use serde_json::json;
 
     use super::*;
+    use crate::paths::tests::at;
 
     fn ts(minute: u32) -> String {
         format!("2026-10-01T10:{minute:02}:00.000Z")
@@ -148,14 +148,14 @@ mod tests {
         ]
     }
 
-    fn write_jsonl(dir: &Path, records: &[Value]) -> PathBuf {
+    fn write_jsonl(dir: &Path, records: &[Value]) -> LocalPath {
         let path = dir.join("s.jsonl");
         let mut text = String::new();
         for r in records {
             writeln!(text, "{r}").unwrap();
         }
         std::fs::write(&path, text).unwrap();
-        path
+        at(path)
     }
 
     fn set(ids: &[&str]) -> HashSet<String> {
@@ -166,9 +166,7 @@ mod tests {
     fn pending_calls_are_those_after_the_last_user_record() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            pending_calls(&Source::named(
-                write_jsonl(dir.path(), &turn()).to_string_lossy()
-            )),
+            pending_calls(&Source::named(write_jsonl(dir.path(), &turn()))),
             set(&["t2", "t3"])
         );
     }
@@ -177,9 +175,7 @@ mod tests {
     fn a_finished_turn_has_none() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            pending_calls(&Source::named(
-                write_jsonl(dir.path(), &turn()[..3]).to_string_lossy()
-            )),
+            pending_calls(&Source::named(write_jsonl(dir.path(), &turn()[..3]))),
             set(&[])
         );
     }
@@ -195,9 +191,7 @@ mod tests {
             t[4].clone(),
         ];
         assert_eq!(
-            pending_calls(&Source::named(
-                write_jsonl(dir.path(), &big).to_string_lossy()
-            )),
+            pending_calls(&Source::named(write_jsonl(dir.path(), &big))),
             set(&["t2"])
         );
     }
@@ -206,9 +200,7 @@ mod tests {
     fn a_missing_file_has_none() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            pending_calls(&Source::named(
-                dir.path().join("gone.jsonl").to_string_lossy()
-            )),
+            pending_calls(&Source::named(at(dir.path().join("gone.jsonl")))),
             set(&[])
         );
     }

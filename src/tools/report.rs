@@ -148,8 +148,7 @@ impl<E: Env> Report<'_, E> {
     ///
     /// # Errors
     ///
-    /// A failed write, or a relative path when the working directory cannot
-    /// be read.
+    /// A failed write.
     pub fn stats(&self, mut ts: Vec<Transcript>, by: &str, out: &mut dyn Write) -> Result<u8> {
         for t in &mut ts {
             t.parse_reads(self.env);
@@ -160,7 +159,7 @@ impl<E: Env> Report<'_, E> {
             _ => {
                 let mut recs = Vec::new();
                 for t in ts.iter().filter(|t| t.records > 0) {
-                    let mut r = by_transcript(t, self.label(&t.path), &self.absolute(&t.path)?);
+                    let mut r = by_transcript(t, self.label(&t.path), &t.path);
                     for key in ["first", "last"] {
                         if let Some(Value::String(s)) = r.get(key) {
                             let shown = clock::show(s, 19, self.machine(), self.local);
@@ -175,18 +174,6 @@ impl<E: Env> Report<'_, E> {
         self.table(&recs, plain_columns(by), out)
             .map_err(write_err)?;
         Ok(u8::from(recs.is_empty()))
-    }
-
-    /// `path` made absolute against the working directory and normalized.
-    fn absolute(&self, path: &str) -> Result<String> {
-        if path.starts_with('/') {
-            return Ok(paths::normpath(path));
-        }
-        let cwd = self.env.cwd().map_err(|source| Error::Io {
-            path: ".".into(),
-            source,
-        })?;
-        Ok(paths::normpath(&paths::join(&cwd, path)))
     }
 
     /// Records without a transcript line in a machine format, one per line;
@@ -331,7 +318,7 @@ impl<E: Env> Report<'_, E> {
         for t in &mut ts {
             t.parse_reads(self.env);
             let label = self.label(&t.path);
-            let mut seen: HashMap<(&str, Option<i64>, Option<i64>), u64> = HashMap::new();
+            let mut seen: HashMap<_, u64> = HashMap::new();
             for c in &t.calls {
                 for r in &c.reads {
                     let n = seen.entry((&r.path, r.start, r.end)).or_default();
@@ -351,7 +338,7 @@ impl<E: Env> Report<'_, E> {
                             num(r.start),
                             num(r.end),
                             repeat.to_string(),
-                            r.path.clone(),
+                            r.path.to_string(),
                         ],
                     )));
                 }

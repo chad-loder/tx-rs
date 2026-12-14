@@ -1,39 +1,39 @@
 //! File reads recovered from tool calls, whatever the mechanism.
 //!
 //! A harness's own reading tool and the MCP read tools name their file in
-//! structured input. Shell tools do not, so [`shell_reads`] parses their
-//! command text.
+//! structured input. Shell tools do not, so [`shell_reads`] and
+//! [`powershell_reads`] parse their command text.
 //!
-//! Paths are resolved lexically: `~` expanded, made absolute
-//! against the call's directory, then normalized. A path holding `$`, a glob
-//! character or a backtick cannot be known and is skipped.
+//! Paths are resolved lexically, by the rules of the system the agent ran
+//! on: `~` expanded, made absolute against the call's directory, then
+//! normalized. A path holding `$`, a glob character or a backtick cannot be
+//! known and is skipped.
 
+mod powershell;
 mod shell;
 
-use std::borrow::Cow;
-
-use regex::Regex;
 use serde_json::{Map, Value};
-use unicode_normalization::{UnicodeNormalization, is_nfc};
 
+pub use self::powershell::powershell_reads;
 pub use self::shell::shell_reads;
 use crate::encode;
 use crate::error::Result;
 use crate::filter::Filter;
-use crate::glob::path_regex;
+use crate::glob::PathGlob;
 use crate::harness;
-use crate::paths::{Env, expand_user, join, normpath};
+use crate::paths::{Env, RecordedPath, expand_user};
 use crate::record::is_space;
 
 /// One file read. `start` and `end` are 1-based and inclusive; `None` is
-/// open.
+/// open. The path is a `String` as a tool's input has it until it is
+/// resolved.
 ///
 /// A negative start counts from the end of the file: `tail -n 20` is -20.
 /// Both `None` means the whole file, or a range that cannot be known.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Read {
-    /// The absolute, normalized path.
-    pub path: String,
+pub struct Read<P = RecordedPath> {
+    /// The file.
+    pub path: P,
     /// The first line read.
     pub start: Option<i64>,
     /// The last line read.
@@ -98,21 +98,23 @@ pub(crate) fn nonzero(v: Option<&Value>) -> Option<i64> {
     int(v).filter(|&n| n != 0)
 }
 
-/// An absolute, normalized path, or `None` when it cannot be known.
-pub fn resolve(path: &str, cwd: Option<&str>, env: &impl Env) -> Option<String> {
-    if path.is_empty() || path == "-" || path.contains(['$', '`', '*', '?', '[']) {
+/// `path` with `~` expanded, or `None` when what it names cannot be known.
+fn known(path: &str, env: &impl Env) -> Option<String> {
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path);
+    if path.is_empty() || path == "-" || plain.contains(['$', '`', '*', '?', '[']) {
         return None;
     }
-    let path = expand_user(path, env);
-    if path.starts_with('/') {
-        return Some(normpath(&path));
-    }
-    let cwd = cwd.filter(|c| !c.is_empty())?;
-    Some(normpath(&join(cwd, &path)))
+    Some(expand_user(path, env))
+}
+
+/// The file a tool working in `cwd` means by `path`, or `None` when it cannot
+/// be known.
+pub fn resolve(path: &str, cwd: Option<&RecordedPath>, env: &impl Env) -> Option<RecordedPath> {
+    RecordedPath::read(&known(path, env)?, cwd)
 }
 
 /// Every file one tool call reads, `cwd` being the session's directory.
-pub fn reads_of(name: &str, args: &Value, cwd: Option<&str>, env: &impl Env) -> Vec<Read> {
+pub fn reads_of(name: &str, args: &Value, cwd: Option<&RecordedPath>, env: &impl Env) -> Vec<Read> {
     let Some(obj) = args.as_object() else {
         return Vec::new();
     };
@@ -121,19 +123,30 @@ pub fn reads_of(name: &str, args: &Value, cwd: Option<&str>, env: &impl Env) -> 
         .find_map(|h| (h.tools.read)(name, obj));
     if let Some(read) = own {
         let path = resolve(&read.path, cwd, env);
-        return path.map(|path| Read { path, ..read }).into_iter().collect();
+        let read = path.map(|path| Read {
+            path,
+            start: read.start,
+            end: read.end,
+            via: read.via,
+        });
+        return read.into_iter().collect();
     }
     if name.starts_with("mcp__")
         && let Some(short) = name.rsplit("__").next().filter(|s| MCP_READS.contains(s))
     {
         return mcp_reads(short, obj, cwd, env);
     }
-    match crate::shell::shell(name) {
-        Some(spec) => match spec.command_of(args) {
-            Some(cmd) => shell_reads(cmd, spec.cwd_of(args, cwd).as_deref(), env),
-            None => Vec::new(),
-        },
-        None => Vec::new(),
+    let Some(spec) = crate::shell::shell(name) else {
+        return Vec::new();
+    };
+    let Some(cmd) = spec.command_of(args) else {
+        return Vec::new();
+    };
+    let cwd = spec.cwd_of(args, cwd);
+    if spec.is_powershell(cwd.as_ref()) {
+        powershell_reads(cmd, cwd.as_ref(), env)
+    } else {
+        shell_reads(cmd, cwd.as_ref(), env)
     }
 }
 
@@ -146,7 +159,7 @@ fn line_range(part: &str) -> Option<(i64, i64)> {
 fn mcp_reads(
     short: &str,
     args: &Map<String, Value>,
-    cwd: Option<&str>,
+    cwd: Option<&RecordedPath>,
     env: &impl Env,
 ) -> Vec<Read> {
     let mut paths: Vec<&str> = args
@@ -201,9 +214,9 @@ fn mcp_reads(
 }
 
 /// Path globs (see [`crate::glob`]) under tx's include/exclude rule.
-pub type PathFilter = Filter<Regex, str>;
+pub type PathFilter = Filter<PathGlob, RecordedPath>;
 
-/// A [`PathFilter`] over `globs` and `excludes`. Paths are compared in NFC.
+/// A [`PathFilter`] over `globs` and `excludes`.
 ///
 /// # Errors
 ///
@@ -215,14 +228,12 @@ where
     E: IntoIterator,
     E::Item: AsRef<str>,
 {
-    Filter::new(globs, excludes, path_regex, |rx: &Regex, path: &str| {
-        let path: Cow<'_, str> = if is_nfc(path) {
-            Cow::Borrowed(path)
-        } else {
-            Cow::Owned(path.nfc().collect())
-        };
-        rx.is_match(&path)
-    })
+    Filter::new(
+        globs,
+        excludes,
+        PathGlob::new,
+        |glob: &PathGlob, path: &RecordedPath| glob.is_match(path),
+    )
 }
 
 #[cfg(test)]
@@ -231,11 +242,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::paths::tests::env;
+    use crate::paths::tests::{env, rec};
 
     fn read(path: &str, start: Option<i64>, end: Option<i64>, via: &str) -> Read {
         Read {
-            path: path.into(),
+            path: rec(path),
             start,
             end,
             via: via.into(),
@@ -247,7 +258,7 @@ mod tests {
         let got = reads_of(
             "mcp__lean-ctx__ctx_shell",
             &json!({"command": "cat a.txt", "cwd": "/w/sub"}),
-            Some("/w"),
+            Some(&rec("/w")),
             &env(&[]),
         );
         assert_eq!(got, [read("/w/sub/a.txt", None, None, "cat")]);
@@ -265,7 +276,7 @@ mod tests {
         #[case] end: Option<i64>,
         #[case] via: &str,
     ) {
-        let got = reads_of("Read", &args, Some("/w"), &env(&[]));
+        let got = reads_of("Read", &args, Some(&rec("/w")), &env(&[]));
         assert_eq!(got, [read("/w/a.py", start, end, via)]);
     }
 
@@ -276,7 +287,12 @@ mod tests {
     #[case::tail(json!({"path": "a.py", "tail": 3}), &[(Some(-3), None)], "ctx_read")]
     #[case::whole(json!({"paths": ["a.py", 3], "mode": "full"}), &[(None, None)], "ctx_read full")]
     fn mcp_tool(#[case] args: Value, #[case] ranges: &[Range], #[case] via: &str) {
-        let got = reads_of("mcp__lean-ctx__ctx_read", &args, Some("/w"), &env(&[]));
+        let got = reads_of(
+            "mcp__lean-ctx__ctx_read",
+            &args,
+            Some(&rec("/w")),
+            &env(&[]),
+        );
         let want: Vec<Read> = ranges
             .iter()
             .map(|&(s, e)| read("/w/a.py", s, e, via))
@@ -321,7 +337,7 @@ mod tests {
         #[case] want: bool,
     ) {
         let f = path_filter(includes, excludes).unwrap();
-        assert_eq!(f.matches(path), want);
+        assert_eq!(f.matches(&rec(path)), want);
     }
 
     #[rstest]
@@ -354,6 +370,6 @@ mod tests {
     #[case("**/*.md", "/w/a.py", false)]
     fn path_filter_globs(#[case] glob: &str, #[case] path: &str, #[case] want: bool) {
         let f = path_filter([glob], [""; 0]).unwrap();
-        assert_eq!(f.matches(path), want);
+        assert_eq!(f.matches(&rec(path)), want);
     }
 }

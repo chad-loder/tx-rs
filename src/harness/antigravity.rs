@@ -28,18 +28,14 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
-use std::str;
 
 use prost::Message as _;
 use serde_json::{Map, Value};
-use unicode_normalization::UnicodeNormalization;
 
 use super::{Dir, Harness, Launch, Lines, Opening, Started, Tools, Translate, shape};
-use crate::paths::{self, Env, join};
+use crate::paths::{self, Env, LocalPath, RecordedPath, join};
 use crate::reads;
-use crate::shell::{Shell, status_after};
+use crate::shell::{Shell, Syntax, status_after};
 
 /// The directory in a conversation's own that the harness writes.
 const HARNESS_DIR: &str = ".system_generated";
@@ -120,11 +116,12 @@ pub static RUN_COMMAND: Shell = Shell {
         (status, after) if after.starts_with('.') => Some(status),
         _ => None,
     },
+    syntax: Syntax::Native,
 };
 
 /// What a call to `read_file` reads: `StartLine` and `EndLine` are 1-based
 /// and inclusive.
-fn read(name: &str, input: &Map<String, Value>) -> Option<reads::Read> {
+fn read(name: &str, input: &Map<String, Value>) -> Option<reads::Read<String>> {
     (name == "read_file").then(|| reads::Read {
         path: reads::str_or_empty(input, "Path"),
         start: reads::nonzero(input.get("StartLine")),
@@ -152,7 +149,7 @@ fn roots(env: &dyn Env) -> Vec<String> {
     let all = SURFACES.map(|s| join(&join(&gemini, s), "brain"));
     let found: Vec<String> = all
         .iter()
-        .filter(|d| Path::new(d).is_dir())
+        .filter(|d| paths::arg_path(d, &env).is_ok_and(|p| p.is_dir()))
         .cloned()
         .collect();
     if found.is_empty() {
@@ -164,25 +161,25 @@ fn roots(env: &dyn Env) -> Vec<String> {
 
 /// A directory with a [`HARNESS_DIR`] is one conversation: its whole log,
 /// else its compact one. Nothing else in it is a transcript.
-fn dir(dir: &str, subdirs: &[String]) -> Dir {
+fn dir(dir: &LocalPath, subdirs: &[String]) -> Dir {
     if !subdirs.iter().any(|d| d == HARNESS_DIR) {
         return Dir::Plain;
     }
     Dir::Session(
         [FULL, COMPACT]
             .into_iter()
-            .map(|name| format!("{dir}{LOGS}{name}"))
-            .find(|path| Path::new(path).is_file()),
+            .filter_map(|name| LocalPath::read(&format!("{dir}{LOGS}{name}"), None))
+            .find(LocalPath::is_file),
     )
 }
 
 /// The app data directory that lists the conversation whose transcript is at
 /// `path`, and the conversation's id.
-fn entry(path: &str) -> Option<(String, String)> {
-    let (conversation, _) = path.rsplit_once(LOGS)?;
-    let (brain, id) = conversation.rsplit_once('/')?;
-    let (app, _) = brain.rsplit_once('/')?;
-    Some((app.to_owned(), id.to_owned()))
+fn entry(path: &LocalPath) -> Option<(LocalPath, String)> {
+    let (conversation, _) = path.as_str().rsplit_once(LOGS)?;
+    let conversation = LocalPath::read(conversation, None)?;
+    let app = conversation.parent()?.parent()?;
+    Some((app, conversation.name().to_owned()))
 }
 
 // The schema of `<app data>/*_summaries_proto.pb`, reverse engineered.
@@ -212,7 +209,8 @@ fn entry(path: &str) -> Option<(String, String)> {
 //     17 { 1: Workspace, 6: conversation id, 7: workspace URI,
 //          18: project id, e.g. `default-cli-project`, `outside-of-project` }
 //   Workspace
-//     1  `file://` URI, percent-encoded
+//     1  `file://` URI, percent-encoded on macOS; on Windows the CLI has
+//        code for both an encoded and a plain one
 //     3  a string, seen empty
 //
 // A renumbering upstream shows as `--cwd` matching no Antigravity
@@ -250,43 +248,30 @@ struct Summary {
 /// A directory a conversation was opened on.
 #[derive(Clone, PartialEq, prost::Message)]
 struct Workspace {
-    /// Field 1: the directory as a percent-encoded `file://` URI.
+    /// Field 1: the directory as a `file://` URI.
     #[prost(string, tag = "1")]
     uri: String,
 }
 
 /// Every conversation the summaries in app data directory `app` list, with
 /// the workspaces it was started in.
-fn summaries(app: &str) -> HashMap<String, Vec<String>> {
-    fs::read_dir(app)
+fn summaries(app: &LocalPath) -> HashMap<String, Vec<RecordedPath>> {
+    app.entries()
         .into_iter()
         .flatten()
         .flatten()
-        .map(|file| file.path())
-        .filter(|path| path.to_string_lossy().ends_with(SUMMARIES))
-        .filter_map(|path| Summaries::decode(&fs::read(path).ok()?[..]).ok())
+        .filter_map(|file| file.file_name().into_string().ok())
+        .filter(|name| name.ends_with(SUMMARIES))
+        .filter_map(|name| Summaries::decode(&app.child(&name).bytes().ok()?[..]).ok())
         .flat_map(|list| list.conversations)
         .map(|listed| {
             let workspaces = listed.summary.unwrap_or_default().workspaces;
-            let dirs = workspaces.iter().filter_map(|w| file_path(&w.uri));
+            let dirs = workspaces
+                .iter()
+                .filter_map(|w| RecordedPath::from_uri(&w.uri));
             (listed.id, dirs.collect())
         })
         .collect()
-}
-
-/// The path a `file://` URI names, percent-decoded and in NFC.
-fn file_path(uri: &str) -> Option<String> {
-    let mut bytes = uri.strip_prefix("file://")?.bytes();
-    let mut path = Vec::new();
-    while let Some(byte) = bytes.next() {
-        path.push(if byte == b'%' {
-            let hex = [bytes.next()?, bytes.next()?];
-            u8::from_str_radix(str::from_utf8(&hex).ok()?, 16).ok()?
-        } else {
-            byte
-        });
-    }
-    Some(String::from_utf8(path).ok()?.nfc().collect())
 }
 
 /// One transcript's steps.
@@ -350,7 +335,7 @@ impl Steps {
         let media = step.get("media").and_then(Value::as_array);
         blocks.extend(media.into_iter().flatten().map(|file| {
             let part = |key| file.get(key).and_then(Value::as_str).unwrap_or("");
-            let name = part("uri").rsplit('/').next().unwrap_or("");
+            let name = paths::file_name(part("uri"));
             let path = self.uploads.as_ref().map(|dir| format!("{dir}{name}"));
             shape::file(part("mime_type"), path.as_deref())
         }));
@@ -451,11 +436,14 @@ fn tagged(text: &str) -> Option<(&str, &str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use serde_json::json;
 
     use super::*;
     use crate::harness::Reader;
     use crate::kinds::Classifier;
+    use crate::paths::tests::{at, env, rec, s};
     use crate::record::body_message;
 
     fn read(steps: &[Value]) -> Vec<Value> {
@@ -618,14 +606,14 @@ mod tests {
         let logs = conv.join(".system_generated/logs");
         fs::create_dir_all(logs.join("chunks/transcript")).unwrap();
         fs::write(logs.join(COMPACT), "").unwrap();
-        let conv = conv.to_string_lossy().into_owned();
+        let conv = at(conv);
         let subdirs = [HARNESS_DIR.to_owned(), "scratch".to_owned()];
-        let log = |name: &str| Dir::Session(Some(format!("{conv}{LOGS}{name}")));
+        let log = |name: &str| Dir::Session(Some(at(format!("{conv}{LOGS}{name}"))));
         assert_eq!(dir(&conv, &subdirs), log(COMPACT));
         fs::write(logs.join(FULL), "").unwrap();
         assert_eq!(dir(&conv, &subdirs), log(FULL));
         assert_eq!(dir(&conv, &subdirs[1..]), Dir::Plain);
-        assert_eq!(dir("/nowhere", &subdirs), Dir::Session(None));
+        assert_eq!(dir(&at("/nowhere"), &subdirs), Dir::Session(None));
     }
 
     #[test]
@@ -656,31 +644,23 @@ mod tests {
         fs::write(tmp.path().join("jetbox_summaries_proto.pb"), cli_list).unwrap();
         fs::write(tmp.path().join("cut_summaries_proto.pb"), [0x0a, 0x7f, 1]).unwrap();
         fs::write(tmp.path().join("other.pb"), list(vec![listed("c4", &uris)])).unwrap();
-        let app = tmp.path().to_string_lossy();
+        let app = at(tmp.path());
         assert_eq!(
             summaries(&app),
             HashMap::from([
-                (
-                    "c1".to_owned(),
-                    vec!["/w/my app".to_owned(), "/w/café".to_owned()]
-                ),
+                ("c1".to_owned(), vec![rec("/w/my app"), rec("/w/café")]),
                 ("c2".to_owned(), vec![]),
-                ("c3".to_owned(), vec!["/w/late".to_owned()]),
+                ("c3".to_owned(), vec![rec("/w/late")]),
             ])
         );
-        assert_eq!(summaries("/nowhere"), HashMap::new());
-        let log = format!("{app}/brain/c1{LOGS}{FULL}");
-        assert_eq!(entry(&log), Some((app.into_owned(), "c1".to_owned())));
-        assert_eq!(entry("/p/-w/c1.jsonl"), None);
+        assert_eq!(summaries(&at("/nowhere")), HashMap::new());
+        let log = at(format!("{app}/brain/c1{LOGS}{FULL}"));
+        assert_eq!(entry(&log), Some((app, "c1".to_owned())));
+        assert_eq!(entry(&at("/p/-w/c1.jsonl")), None);
     }
 
     #[test]
     fn roots_follow_the_session_then_the_surfaces() {
-        let env = |vars: &[(&str, &str)]| -> HashMap<String, String> {
-            vars.iter()
-                .map(|&(k, v)| (k.to_owned(), v.to_owned()))
-                .collect()
-        };
         assert_eq!(
             roots(&env(&[(
                 "ANTIGRAVITY_APP_DATA_DIR",
@@ -689,7 +669,7 @@ mod tests {
             ["/h/.gemini/antigravity-cli/brain"]
         );
         let home = tempfile::tempdir().unwrap();
-        let h = home.path().to_string_lossy().into_owned();
+        let h = s(home.path());
         assert_eq!(
             roots(&env(&[("HOME", &h)])),
             [format!("{h}/.gemini/antigravity/brain")]

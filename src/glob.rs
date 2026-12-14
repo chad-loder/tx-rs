@@ -7,7 +7,9 @@
 //! everything beneath it, and a trailing `/` matches only beneath. An empty
 //! glob matches nothing.
 //!
-//! [`path_regex`] matches absolute NFC paths. [`folder_regex`] matches Claude
+//! A [`PathGlob`] matches absolute paths, a Windows one without regard to
+//! case. Its separator is `/`; [`paths::arg_glob`] turns the `\` of a Windows
+//! glob into one. [`folder_regex`] matches Claude
 //! Code project folder names: it pushes the glob through the same mapping
 //! Claude Code applies to a directory (an ASCII letter or digit stays, any
 //! other character becomes `-`, one outside the BMP `--`), so a folder it
@@ -18,18 +20,24 @@
 //! Both regexes are anchored at the start, so `is_match` matches from the
 //! first character.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
-use regex::Regex;
-use unicode_normalization::UnicodeNormalization;
+use regex::{Regex, RegexBuilder};
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::error::{Error, Result};
-use crate::paths::{self, Env};
+use crate::paths::{self, AbsPath, Env, Style, on_drive};
 
 /// One character of a folder name, any number of times.
 const NAME_CHARS: &str = "[A-Za-z0-9-]*";
 /// What one path character can become in a folder name.
 const ONE_CHAR: &str = "(?:[A-Za-z0-9-]|--)";
+/// What one NFC character can become in a folder name made on Windows, where
+/// Claude Code does not compose the directory's text first: a letter and its
+/// accents are one character here and several there.
+const DECOMPOSED: &str = "[A-Za-z0-9-]{1,8}";
 // The end also matches before a final newline.
 const END: &str = r"\n?\z";
 const BMP_MAX: u32 = 0xFFFF;
@@ -262,8 +270,9 @@ enum Head {
 /// anchoring and directory rules.
 fn frame(glob: &str) -> (Head, &str, bool) {
     let beneath = glob.ends_with('/');
+    let rooted = glob.starts_with('/') || on_drive(glob);
     let glob = glob.trim_end_matches('/');
-    let head = if glob.starts_with('/') {
+    let head = if rooted && !glob.is_empty() {
         Head::Root
     } else if glob.starts_with("**") {
         Head::Start
@@ -303,10 +312,65 @@ pub fn path_regex(glob: &str) -> Result<Regex> {
     )
 }
 
+/// Path globs compiled once and tested against typed paths.
+#[derive(Debug)]
+pub struct PathGlob {
+    exact: Regex,
+    /// `exact` without regard to case, for Windows paths.
+    folded: OnceLock<Regex>,
+}
+
+impl PathGlob {
+    /// `glob`, with `/` as its separator, over absolute paths.
+    ///
+    /// # Errors
+    ///
+    /// As [`path_regex`].
+    pub fn new(glob: &str) -> Result<Self> {
+        Ok(Self {
+            exact: path_regex(glob)?,
+            folded: OnceLock::new(),
+        })
+    }
+
+    /// Whether the glob selects `path`, compared in NFC.
+    #[must_use]
+    pub fn is_match(&self, path: &AbsPath) -> bool {
+        let text: Cow<'_, str> = if is_nfc(path.as_str()) {
+            Cow::Borrowed(path.as_str())
+        } else {
+            Cow::Owned(paths::nfc(path.as_str()))
+        };
+        match path.style() {
+            Style::Posix => self.exact.is_match(&text),
+            Style::Windows => self.folded().is_match(&text),
+        }
+    }
+
+    fn folded(&self) -> &Regex {
+        self.folded.get_or_init(|| {
+            // No limit of its own: the exact regex is already within one.
+            RegexBuilder::new(self.exact.as_str())
+                .case_insensitive(true)
+                .size_limit(usize::MAX)
+                .build()
+                .unwrap_or_else(|_| self.exact.clone())
+        })
+    }
+}
+
+/// Whether directories `glob` selects are named as Claude Code names them on
+/// Windows: it stands on a drive, or tx runs there.
+fn names_windows(glob: &str) -> bool {
+    on_drive(glob) || Style::HOST == Style::Windows
+}
+
 /// What one path character becomes in a folder name, as a regex.
-fn name_of(ch: char) -> String {
+fn name_of(ch: char, windows: bool) -> String {
     if ch.is_ascii_alphanumeric() {
         ch.to_string()
+    } else if windows && !ch.is_ascii() {
+        DECOMPOSED.to_owned()
     } else if u32::from(ch) > BMP_MAX {
         r"\-\-".to_owned()
     } else {
@@ -319,8 +383,9 @@ fn name_of(ch: char) -> String {
 /// Decided by testing the class itself, so it agrees with how the path regex
 /// reads ranges and negation: each ASCII letter or digit it accepts stays,
 /// any other ASCII character it accepts gives `-`, and a negated class or
-/// one naming a non-ASCII character may give `-` or `--`.
-fn class_names(body: &str) -> String {
+/// one naming a non-ASCII character may give `-` or `--`, or on Windows a
+/// [`DECOMPOSED`] one.
+fn class_names(body: &str, windows: bool) -> String {
     let class = class_of(body);
     let ascii = (0u8..128).map(char::from);
     let mut pieces: Vec<String> = ascii
@@ -337,25 +402,25 @@ fn class_names(body: &str) -> String {
         pieces.push(r"\-".to_owned());
     }
     if wide {
-        pieces.push(r"\-\-".to_owned());
+        pieces.push(if windows { DECOMPOSED } else { r"\-\-" }.to_owned());
     }
     // Never empty: a valid ASCII class accepts at least one ASCII character.
     format!("(?:{})", pieces.join("|"))
 }
 
-fn name_body(tokens: &[Token]) -> String {
+fn name_body(tokens: &[Token], windows: bool) -> String {
     let mut out = String::new();
     for t in tokens {
         match t {
-            Token::Lit(ch) => out.push_str(&name_of(*ch)),
+            Token::Lit(ch) => out.push_str(&name_of(*ch, windows)),
             Token::Star | Token::DStar => out.push_str(NAME_CHARS),
             Token::DStarSlash => {
                 let _ = write!(out, "(?:{NAME_CHARS}-)?");
             }
-            Token::Any => out.push_str(ONE_CHAR),
-            Token::Class(body) => out.push_str(&class_names(body)),
+            Token::Any => out.push_str(if windows { DECOMPOSED } else { ONE_CHAR }),
+            Token::Class(body) => out.push_str(&class_names(body, windows)),
             Token::Brace(alts) => {
-                let alts: Vec<String> = alts.iter().map(|a| name_body(a)).collect();
+                let alts: Vec<String> = alts.iter().map(|a| name_body(a, windows)).collect();
                 let _ = write!(out, "(?:{})", alts.join("|"));
             }
         }
@@ -364,7 +429,8 @@ fn name_body(tokens: &[Token]) -> String {
 }
 
 /// A regex over Claude Code's folder names that every session `glob` selects
-/// lands in.
+/// lands in. On Windows, and for a glob on a drive, case does not count:
+/// Claude Code finds its folders there without regard to it.
 ///
 /// Valid only for names of at most [`crate::harness::claude::layout::NAME_MAX`] characters; a longer
 /// one carries a hash and needs its transcript read.
@@ -373,6 +439,10 @@ fn name_body(tokens: &[Token]) -> String {
 ///
 /// When the translated regex exceeds the `regex` crate's size limit.
 pub fn folder_regex(glob: &str) -> Result<Regex> {
+    folder_regex_for(glob, names_windows(glob))
+}
+
+fn folder_regex_for(glob: &str, windows: bool) -> Result<Regex> {
     let glob: String = glob.nfc().collect();
     if glob.is_empty() {
         return nothing();
@@ -387,9 +457,13 @@ pub fn folder_regex(glob: &str) -> Result<Regex> {
     } else {
         format!("(?:-{NAME_CHARS})?")
     };
+    let case = if windows { "(?i)" } else { "" };
     compile(
         &glob,
-        &format!("{pre}{}{post}{END}", name_body(&tokenize(body))),
+        &format!(
+            "{case}{pre}{}{post}{END}",
+            name_body(&tokenize(body), windows)
+        ),
     )
 }
 
@@ -403,13 +477,18 @@ fn exact(tokens: &[Token]) -> bool {
 
 /// Whether `glob` names one path, or a brace list of them, with no wildcard
 /// or class: its folder names then stand for exactly those directories,
-/// provided no two directories share a folder name.
+/// provided no two directories share a folder name. Not so for a name a
+/// [`folder_regex`] is loose about, so a Windows glob holding a non-ASCII
+/// character is not one.
 #[must_use]
 pub fn is_literal(glob: &str) -> bool {
-    !glob.is_empty() && exact(&tokenize(&glob.nfc().collect::<String>()))
+    !glob.is_empty()
+        && (glob.is_ascii() || !names_windows(glob))
+        && exact(&tokenize(&paths::nfc(glob)))
 }
 
-/// A `--cwd` glob in the form Claude Code records directories.
+/// A `--cwd` glob in each form Claude Code may have recorded the directories
+/// it names (see [`paths::recorded_forms`]).
 ///
 /// `~` and `./` are resolved as for any path argument. The components before
 /// the first one holding a glob character are a real directory, so they get
@@ -420,39 +499,44 @@ pub fn is_literal(glob: &str) -> bool {
 ///
 /// When the glob is relative to the working directory and that cannot be
 /// read.
-pub fn canonical_glob(arg: &str, env: &impl Env) -> Result<String> {
+pub fn canonical_globs(arg: &str, env: &impl Env) -> Result<Vec<String>> {
     let glob = paths::arg_glob(arg, env)?;
-    let trailing = glob.ends_with('/') && glob != "/";
-    let parts: Vec<&str> = if glob == "/" {
-        vec![""]
-    } else {
-        glob.trim_end_matches('/').split('/').collect()
-    };
+    let here = glob.starts_with('/') || (Style::HOST == Style::Windows && on_drive(&glob));
+    let trailing = glob.ends_with('/');
+    let body = glob.trim_end_matches('/');
+    if !here {
+        let body = paths::nfc(body);
+        return Ok(vec![if trailing { body + "/" } else { body }]);
+    }
+    let parts: Vec<&str> = body.split('/').collect();
     let cut = parts
         .iter()
         .position(|p| p.contains(META))
         .unwrap_or(parts.len());
-    let out = if !glob.starts_with('/') {
-        glob.trim_end_matches('/').to_owned()
-    } else if cut == parts.len() {
-        paths::canonical_path(&glob, env)?
-    } else {
-        let prefix = parts[..cut].join("/");
-        let base = paths::canonical_path(if prefix.is_empty() { "/" } else { &prefix }, env)?;
-        format!("{}/{}", base.trim_end_matches('/'), parts[cut..].join("/"))
+    // The root keeps its separator: `C:` alone is not a directory.
+    let forms = match paths::recorded_forms(&(parts[..cut].join("/") + "/"), env) {
+        Ok(forms) => forms,
+        // A wildcard in the server or share leaves no directory to resolve.
+        Err(_) if cut < parts.len() => return Ok(vec![paths::nfc(&glob)]),
+        Err(e) => return Err(e),
     };
-    let out: String = out.nfc().collect();
-    Ok(if trailing && out != "/" {
-        out + "/"
-    } else {
+    let rest = paths::nfc(&parts[cut..].join("/"));
+    let globs = forms.iter().map(|base| {
+        let mut out = base.as_str().to_owned();
+        if !rest.is_empty() {
+            out = paths::join(&out, &rest);
+        }
+        if trailing && !out.ends_with('/') {
+            out.push('/');
+        }
         out
-    })
+    });
+    Ok(globs.collect())
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
 
     use rstest::rstest;
     use unicode_normalization::UnicodeNormalization;
@@ -461,7 +545,11 @@ mod tests {
     use super::*;
     use crate::harness::claude::layout as claude;
     use crate::paths::ProcessEnv;
-    use crate::paths::tests::FakeEnv;
+    use crate::paths::tests::{rec, s};
+
+    fn canonical_glob(arg: &str, env: &impl Env) -> String {
+        canonical_globs(arg, env).unwrap().remove(0)
+    }
 
     fn chars_of(s: &str) -> Vec<Token> {
         s.chars().map(Lit).collect()
@@ -576,6 +664,26 @@ mod tests {
         assert_eq!(path_regex(glob).unwrap().is_match(path), want);
     }
 
+    #[rstest]
+    #[case("C:/work/*", r"C:\Work\app", true)]
+    #[case("c:/work", r"C:\WORK\app", true)]
+    #[case("C:/work", r"D:\work", false)]
+    #[case::drive_root("C:/", r"C:\x", true)]
+    #[case::drive_root_itself("C:/", r"C:\", true)]
+    #[case("D:/", r"C:\x", false)]
+    #[case("//srv/share/**", r"\\SRV\share\a", true)]
+    #[case("**/*.rs", r"C:\w\a.RS", true)]
+    #[case("caf\u{e9}", "C:\\w\\cafe\u{301}", true)]
+    #[case::posix_case_counts("/Work", "/work", false)]
+    #[case::posix_glob_is_on_no_drive("/work", r"C:\work", false)]
+    fn typed_paths_match_by_their_style(
+        #[case] glob: &str,
+        #[case] path: &str,
+        #[case] want: bool,
+    ) {
+        assert_eq!(PathGlob::new(glob).unwrap().is_match(&rec(path)), want);
+    }
+
     // --- folder-name regex ---
 
     #[rstest]
@@ -613,10 +721,28 @@ mod tests {
     #[case("/", "-", true)]
     #[case("", "-srv", false)]
     fn folder_regex_matches(#[case] glob: &str, #[case] name: &str, #[case] want: bool) {
-        assert_eq!(folder_regex(glob).unwrap().is_match(name), want);
+        let rx = folder_regex_for(glob, false).unwrap();
+        assert_eq!(rx.is_match(name), want);
     }
 
     #[rstest]
+    #[case("C:/work/app", "C--work-app", true)]
+    #[case::any_case("C:/work/app", "c--Work-App", true)]
+    #[case("C:/work/app", "D--work-app", false)]
+    #[case::drive_root("C:/", "C--", true)]
+    #[case("C:/", "C--work", true)]
+    #[case::share("//srv/share/*", "--srv-share-x", true)]
+    #[case("web", "C--work-web", true)]
+    #[case::accents_apart("C:/caf\u{e9}", "C--cafe-", true)]
+    #[case::accents_together("C:/caf\u{e9}", "C--caf-", true)]
+    fn windows_folder_regex_matches(#[case] glob: &str, #[case] name: &str, #[case] want: bool) {
+        let rx = folder_regex_for(glob, true).unwrap();
+        assert_eq!(rx.is_match(name), want);
+    }
+
+    #[rstest]
+    #[case("C:/srv/app", true)]
+    #[case::loose_about_accents("C:/caf\u{e9}", false)]
     #[case("/srv/app", true)]
     #[case("/srv/{a,b}", true)]
     #[case::escaped_star("/srv/a\\*b", true)]
@@ -632,10 +758,7 @@ mod tests {
 
     // --- canonical_glob ---
 
-    fn s(p: &Path) -> String {
-        p.to_str().unwrap().to_owned()
-    }
-
+    #[cfg(unix)]
     #[test]
     fn canonical_glob_resolves_the_literal_prefix() {
         let tmp = tempfile::tempdir().unwrap();
@@ -643,9 +766,11 @@ mod tests {
         let real = tmp.path().join("real");
         fs::create_dir_all(real.join("a")).unwrap();
         std::os::unix::fs::symlink(&real, tmp.path().join("link")).unwrap();
-        let base = paths::canonical_path(&s(&real), &ProcessEnv).unwrap();
-        let e = FakeEnv::new(&[("HOME", &t)], &s(&real));
-        let cg = |g: &str| canonical_glob(g, &e).unwrap();
+        let base = paths::canonical_path(&s(&real), &ProcessEnv)
+            .unwrap()
+            .to_string();
+        let e = paths::tests::FakeEnv::new(&[("HOME", &t)], &s(&real));
+        let cg = |g: &str| canonical_glob(g, &e);
         assert_eq!(cg(&format!("{t}/link/a")), base.clone() + "/a"); // literal
         assert_eq!(cg(&format!("{t}/link/*/x")), base.clone() + "/*/x");
         assert_eq!(cg("~/link/*"), base.clone() + "/*");
@@ -665,7 +790,7 @@ mod tests {
         if !tmp.path().join("mixedcase").exists() {
             return; // case-sensitive filesystem
         }
-        let got = canonical_glob(&format!("{}/mixedcase/*", s(tmp.path())), &ProcessEnv).unwrap();
+        let got = canonical_glob(&format!("{}/mixedcase/*", s(tmp.path())), &ProcessEnv);
         assert!(got.ends_with("/MixedCase/*"), "{got}");
     }
 
@@ -673,14 +798,11 @@ mod tests {
     fn cwd_for_a_deleted_dir_matches_by_its_typed_path() {
         let tmp = tempfile::tempdir().unwrap();
         let gone = format!("{}/gone/App", s(tmp.path()));
-        let name = claude::sanitize_path(&paths::canonical_path(&gone, &ProcessEnv).unwrap());
-        let rx = folder_regex(&canonical_glob(&gone, &ProcessEnv).unwrap()).unwrap();
+        let path = paths::canonical_path(&gone, &ProcessEnv).unwrap();
+        let name = claude::sanitize_path(path.as_str());
+        let rx = folder_regex(&canonical_glob(&gone, &ProcessEnv)).unwrap();
         assert!(rx.is_match(&name));
-        assert!(
-            paths::canonical_path(&gone, &ProcessEnv)
-                .unwrap()
-                .ends_with("/gone/App")
-        );
+        assert!(path.as_str().ends_with("/gone/App"));
     }
 
     // --- soundness fuzz ---
@@ -807,22 +929,36 @@ mod tests {
         glob
     }
 
-    #[test]
-    fn folder_regex_never_rejects_a_matching_directory() {
+    #[rstest]
+    #[case::posix(false)]
+    #[case::windows(true)]
+    fn folder_regex_never_rejects_a_matching_directory(#[case] windows: bool) {
         let mut rnd = Rng(20_261_014);
         let (mut matched, mut rejected) = (0, 0);
         for _ in 0..30_000 {
-            let mut path = nfc(&random_path(&mut rnd));
+            let mut raw = random_path(&mut rnd);
             if rnd.random() < 0.3 {
-                path = nfc(&format!("{path}/{}", rnd.choice(PIECES))); // a directory beneath
+                raw = format!("{raw}/{}", rnd.choice(PIECES)); // a directory beneath
             }
-            let glob = random_glob(&path, &mut rnd);
-            let name = claude::sanitize_path(&path);
+            let mut path = nfc(&raw);
+            let mut glob = random_glob(&path, &mut rnd);
+            if windows {
+                path = format!("C:{path}");
+                if glob.starts_with('/') {
+                    glob = format!("C:{glob}");
+                }
+            }
+            // Only elsewhere does Claude Code compose the text first.
+            let name = if windows {
+                claude::sanitize_path(&format!("C:{raw}")).to_uppercase()
+            } else {
+                claude::sanitize_path(&path)
+            };
             if name.len() > claude::NAME_MAX {
                 continue;
             }
             let hit = path_regex(&glob).unwrap().is_match(&path);
-            let folder = folder_regex(&glob).unwrap().is_match(&name);
+            let folder = folder_regex_for(&glob, windows).unwrap().is_match(&name);
             if hit {
                 matched += 1;
                 assert!(folder, "{glob:?} {path:?} {name:?}");
@@ -844,7 +980,7 @@ mod tests {
             let d = nfc(&random_path(&mut rnd));
             let s = claude::sanitize_path(&d);
             let name = claude::sanitize_path(&nfc(&random_path(&mut rnd)));
-            let rx = folder_regex(&d).unwrap();
+            let rx = folder_regex_for(&d, false).unwrap();
             for candidate in [name, s.clone(), format!("{s}-x"), format!("{s}x")] {
                 let want = candidate == s || candidate.starts_with(&format!("{s}-"));
                 assert_eq!(rx.is_match(&candidate), want, "{d:?} {candidate:?}");
