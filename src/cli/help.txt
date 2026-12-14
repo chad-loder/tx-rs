@@ -26,17 +26,18 @@ COUNT what the tools did
   stats [PATH ...]    per transcript: calls by tool, errors, time, tokens,
                       files read. --by tool|file groups across transcripts
   reads [GLOB ...]    files read, with line ranges, by Read, read_file, MCP reads or
-                      shell cat/head/sed/grep. --exclude-path GLOB
+                      shell cat/head/sed/grep/Get-Content. --exclude-path GLOB
   errors              failed tool calls: input and the line naming the error
 
 NARROW  Options repeat to add values; each --exclude-X removes what it matches.
   --this-session  this conversation    -s STR  session id or folder contains STR
   --subagents     also the agents a conversation dispatched
-  --cwd GLOB      conversations started in or below a directory, e.g. ~/dev/app
+  --cwd GLOB      conversations started in or below a directory, e.g. ~/dev/app;
+                  '~/dev/app/**' for only below it
   --since/--until WHEN   2026-09-17, '2026-09-17 04:18' (local), or a duration
                   back from now: 90s, 1h30m, 2d. --until +15m is relative to --since
-  --tool GLOB     tool name, e.g. Bash, 'mcp__*'. Bash also names the other
-                  agents' shells, and Read their file readers
+  --tool GLOB     tool name, e.g. Bash, 'mcp__*'. Bash also names PowerShell
+                  and the other agents' shells, and Read their file readers
   --VERB REGEX    another pattern for heard/said/ran/called, ORed with the first
   -w              whole words         -A/-B/-C N   context, in turns
   --harness NAME  only this harness's transcripts: claude, antigravity,

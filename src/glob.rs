@@ -493,7 +493,8 @@ pub fn is_literal(glob: &str) -> bool {
 /// `~` and `./` are resolved as for any path argument. The components before
 /// the first one holding a glob character are a real directory, so they get
 /// symlinks resolved and the stored case, as a literal `--cwd` directory
-/// does; the rest is kept as typed, in NFC. A trailing `/` is kept.
+/// does; the rest is kept as typed, in NFC. A trailing `/`, which a shell's
+/// completion adds, means nothing: `dir/**` names what is beneath `dir`.
 ///
 /// # Errors
 ///
@@ -502,11 +503,9 @@ pub fn is_literal(glob: &str) -> bool {
 pub fn canonical_globs(arg: &str, env: &impl Env) -> Result<Vec<String>> {
     let glob = paths::arg_glob(arg, env)?;
     let here = glob.starts_with('/') || (Style::HOST == Style::Windows && on_drive(&glob));
-    let trailing = glob.ends_with('/');
     let body = glob.trim_end_matches('/');
     if !here {
-        let body = paths::nfc(body);
-        return Ok(vec![if trailing { body + "/" } else { body }]);
+        return Ok(vec![paths::nfc(body)]);
     }
     let parts: Vec<&str> = body.split('/').collect();
     let cut = parts
@@ -517,19 +516,16 @@ pub fn canonical_globs(arg: &str, env: &impl Env) -> Result<Vec<String>> {
     let forms = match paths::recorded_forms(&(parts[..cut].join("/") + "/"), env) {
         Ok(forms) => forms,
         // A wildcard in the server or share leaves no directory to resolve.
-        Err(_) if cut < parts.len() => return Ok(vec![paths::nfc(&glob)]),
+        Err(_) if cut < parts.len() => return Ok(vec![paths::nfc(body)]),
         Err(e) => return Err(e),
     };
     let rest = paths::nfc(&parts[cut..].join("/"));
     let globs = forms.iter().map(|base| {
-        let mut out = base.as_str().to_owned();
-        if !rest.is_empty() {
-            out = paths::join(&out, &rest);
+        if rest.is_empty() {
+            base.as_str().to_owned()
+        } else {
+            paths::join(base.as_str(), &rest)
         }
-        if trailing && !out.ends_with('/') {
-            out.push('/');
-        }
-        out
     });
     Ok(globs.collect())
 }
@@ -774,10 +770,11 @@ mod tests {
         assert_eq!(cg(&format!("{t}/link/a")), base.clone() + "/a"); // literal
         assert_eq!(cg(&format!("{t}/link/*/x")), base.clone() + "/*/x");
         assert_eq!(cg("~/link/*"), base.clone() + "/*");
-        assert_eq!(cg(&format!("{t}/link/")), base.clone() + "/"); // trailing kept
+        assert_eq!(cg(&format!("{t}/link/")), base); // trailing dropped
+        assert_eq!(cg(&format!("{t}/link/**")), base.clone() + "/**");
         assert_eq!(cg("/*/x"), "/*/x"); // the first component is a glob
         assert_eq!(cg("web"), "web"); // relative: any depth, untouched
-        assert_eq!(cg("*/web/"), "*/web/");
+        assert_eq!(cg("*/web/"), "*/web");
         assert_eq!(cg("/"), "/");
         assert_eq!(cg("./a"), base + "/a");
         assert_eq!(cg("cafe\u{301}*"), "caf\u{e9}*"); // NFC

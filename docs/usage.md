@@ -48,7 +48,7 @@ Filter options repeat to add values; each has an `--exclude-` twin.
 | `--this-session` | the conversation `tx` runs in |
 | `-s STR` | a session id or folder containing STR |
 | `--subagents` | also the agents a conversation dispatched |
-| `--cwd GLOB` | conversations started in or below a directory |
+| `--cwd GLOB` | conversations started in or below a directory; `'DIR/**'` for only below. A trailing `/` makes no difference |
 | `--since`, `--until WHEN` | `2026-09-17`, `'2026-09-17 04:18'` (local time), or a duration back from now: `90s`, `1h30m`, `2d`; `--until +15m` counts from `--since` |
 | `--tool GLOB` | tool name, e.g. `Bash`, `'mcp__*'`; `Bash` also names `PowerShell` and the other agents' shells, and `Read` their file readers |
 | `--VERB REGEX` | another pattern for that verb, ORed with the first; `--exclude-VERB` drops matches |

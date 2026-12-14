@@ -350,6 +350,9 @@ mod tests {
     #[case::hashed_folder_by_read(&["{long}"], &[], &["S6.jsonl"])]
     #[case::exclude_by_name(&["/srv/x"], &["/srv/x/api"], &["S3.jsonl", "S5.jsonl", "agent-a.jsonl"])]
     #[case::exclude_by_read(&["/srv/x"], &["/srv/*/web"], &["S4.jsonl"])]
+    #[case::trailing_slash(&["/srv/x/web/"], &[], &["S3.jsonl", "S5.jsonl", "agent-a.jsonl"])]
+    #[case::exclude_trailing_slash(&["/srv/x"], &["/srv/x/web/"], &["S4.jsonl"])]
+    #[case::only_beneath(&["/srv/x/web/**"], &[], &[])]
     #[case::exclude_only(&[], &["/srv"], &[])]
     fn selects(#[case] includes: &[&str], #[case] excludes: &[&str], #[case] want: &[&str]) {
         let d = tempfile::tempdir().unwrap();
