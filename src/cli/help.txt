@@ -56,7 +56,8 @@ NOTES
 OUTPUT  default: columns `LINE TIME ROLE TEXT`, grouped by transcript.
   -on/--toon one table, cheapest for a model    -oj/--json one object per line
   --tsv      tab separated, transcript and line first
-        Machine formats are uncapped, in UTC, and keep newlines. A tool result
+        Machine formats are uncapped and in UTC; JSON and TOON keep newlines,
+        and TSV puts each row on one line. A tool result
         over 2000 characters keeps its error lines, head and tail, numbered
         like grep -n, with `… lines A-B omitted`; `tx cite` prints it whole.
   -n N       row cap, default 40, cut from the middle; -n 0 for all
