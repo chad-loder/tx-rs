@@ -1,4 +1,5 @@
-//! `stats`, `reads` and `errors`: scanned transcripts as rows and tables.
+//! `stats`, `reads`, `errors` and `denied`: scanned transcripts as rows and
+//! tables.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -6,16 +7,19 @@ use std::io::{self, Write};
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 
-use super::{Transcript, by_file, by_tool, by_transcript, error_line};
+use super::denied::refusal;
+use super::{Call, Transcript, by_file, by_tool, by_transcript, error_line};
 use crate::cli::args::Format;
 use crate::clock;
 use crate::encode;
 use crate::error::{Error, Result};
 use crate::paths::{self, Env};
+use crate::pattern::Patterns;
 use crate::reads::path_filter;
 use crate::render::{self, Line, Output, Row, cut, field};
 use crate::shell;
 use crate::toon;
+use crate::verbs::values;
 
 /// How one tooling subcommand prints its results.
 #[derive(Debug)]
@@ -369,14 +373,7 @@ impl<E: Env> Report<'_, E> {
         for t in ts {
             let label = self.label(&t.path);
             for c in t.calls.iter().filter(|c| c.failed()) {
-                // A shell command reads best bare; machine formats nest every
-                // input as the object it is, so the field has one type.
-                let shown = if self.machine() {
-                    None
-                } else {
-                    shell::command(&c.tool, &c.input).map(str::to_owned)
-                };
-                let shown = shown.unwrap_or_else(|| encode::json_ascii(&c.input));
+                let shown = self.input(c);
                 let result_line = if c.result_line == 0 {
                     String::new()
                 } else {
@@ -400,6 +397,70 @@ impl<E: Env> Report<'_, E> {
             &render::ERRORS,
             &lines,
             "--tool, --this-session or -s <id>, --since",
+            out,
+            err,
+        )
+    }
+
+    /// A call's input as a row shows it.
+    fn input(&self, c: &Call) -> String {
+        // A shell command reads best bare; machine formats nest every input
+        // as the object it is, so the field has one type.
+        let shown = if self.machine() {
+            None
+        } else {
+            shell::command(&c.tool, &c.input).map(str::to_owned)
+        };
+        shown.unwrap_or_else(|| encode::json_ascii(&c.input))
+    }
+
+    /// Calls the harness refused before they ran, each with who refused it
+    /// and why; `keep` matches the input, `by` names the kinds kept, none
+    /// for all. 1 when none is left.
+    ///
+    /// # Errors
+    ///
+    /// A failed write.
+    pub fn denied(
+        &self,
+        ts: &[Transcript],
+        keep: &Patterns,
+        by: &[String],
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> Result<u8> {
+        let mut lines = Vec::new();
+        for t in ts {
+            let label = self.label(&t.path);
+            for c in t.calls.iter().filter(|c| c.is_error) {
+                let Some(r) = refusal(&c.result) else {
+                    continue;
+                };
+                if !by.is_empty() && !by.iter().any(|b| b == r.by) {
+                    continue;
+                }
+                let mut vals = Vec::new();
+                values(&c.input, &mut vals);
+                if !keep.keeps(&vals.join("\n")) {
+                    continue;
+                }
+                lines.push(Line::Row(Row::new(
+                    label,
+                    c.line,
+                    vec![
+                        self.time(&c.time),
+                        c.tool.clone(),
+                        r.by.to_owned(),
+                        cut(&r.reason, self.cut),
+                        cut(&self.input(c), self.cut),
+                    ],
+                )));
+            }
+        }
+        self.emit(
+            &render::DENIED,
+            &lines,
+            "--by, --tool, --this-session or -s <id>, --since",
             out,
             err,
         )

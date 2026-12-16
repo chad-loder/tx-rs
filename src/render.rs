@@ -103,6 +103,21 @@ pub static ERRORS: Schema = Schema {
     plain: plain_error,
 };
 
+/// `denied`.
+pub static DENIED: Schema = Schema {
+    fields: &[
+        "transcript",
+        "line",
+        "time",
+        "tool",
+        "by",
+        "reason",
+        "input",
+    ],
+    ints: &["line"],
+    plain: plain_denied,
+};
+
 /// The schema of a subcommand's rows.
 #[must_use]
 pub fn schema(sub: &str) -> &'static Schema {
@@ -111,6 +126,7 @@ pub fn schema(sub: &str) -> &'static Schema {
         "span" => &SPAN,
         "reads" => &READS,
         "errors" => &ERRORS,
+        "denied" => &DENIED,
         _ => &TEXT,
     }
 }
@@ -257,6 +273,18 @@ fn plain_error(r: &Row) -> String {
         r.get(1),
         r.get(5),
         r.get(4)
+    )
+}
+
+fn plain_denied(r: &Row) -> String {
+    format!(
+        "{:<6} {}  {:<5} {}\n         ! {}  {}",
+        r.line,
+        r.get(0),
+        r.get(1),
+        r.get(4),
+        r.get(2),
+        r.get(3)
     )
 }
 
@@ -585,6 +613,32 @@ mod tests {
              5      2026-10-01  user  x\n\
              ... 3 of 5 lines omitted from the middle.\n    narrow: -s <id>   all: -n 0\n"
         );
+    }
+
+    #[test]
+    fn a_denied_call_shows_who_refused_it_beneath() {
+        let r = Row::new(
+            "a.jsonl",
+            7,
+            vec![
+                "2026-10-01".into(),
+                "Bash".into(),
+                "classifier".into(),
+                "[Git Destructive]".into(),
+                "git push -f".into(),
+            ],
+        );
+        assert_eq!(
+            plain_denied(&r),
+            "7      2026-10-01  Bash  git push -f\n         ! classifier  [Git Destructive]"
+        );
+        let rec = Output {
+            format: Format::Json,
+            schema: &DENIED,
+        }
+        .record(&r);
+        assert_eq!(rec["by"], json!("classifier"));
+        assert_eq!(rec["reason"], json!("[Git Destructive]"));
     }
 
     #[test]

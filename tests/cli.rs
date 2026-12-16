@@ -74,6 +74,65 @@ fn an_untimed_record_takes_the_latest_time_above_it() {
 }
 
 #[test]
+fn denied_pairs_each_refused_call_with_who_refused_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("p");
+    std::fs::create_dir(&proj).unwrap();
+    let call = |id: &str, cmd: &str| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-10T07:00:00.000Z","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":"{cmd}"}}}}]}}}}"#
+        )
+    };
+    let result = |id: &str, text: &str| {
+        let content = serde_json::to_string(text).unwrap();
+        format!(
+            r#"{{"type":"user","timestamp":"2026-12-10T07:00:01.000Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":{content},"is_error":true}}]}}}}"#
+        )
+    };
+    let lines = [
+        call("t1", "git push --force"),
+        result(
+            "t1",
+            "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Git Destructive]. If you have other tasks, continue.",
+        ),
+        call("t2", "git add -A"),
+        result(
+            "t2",
+            "PreToolUse:Bash hook error: [command hook 1]: Blocked: stage explicit paths.\n",
+        ),
+        call("t3", "ssh host"),
+        result("t3", "Exit code 255\nPermission denied (publickey)."),
+    ];
+    std::fs::write(proj.join("s.jsonl"), lines.join("\n") + "\n").unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = tx();
+        cmd.arg("--root").arg(dir.path()).args(args);
+        cmd.assert()
+    };
+    run(&["denied", "--tsv"]).code(0).stdout(diff(concat!(
+        "s.jsonl\t1\t2026-12-10T07:00:00.000Z\tBash\tclassifier\t[Git Destructive]\t{\"command\": \"git push --force\"}\n",
+        "s.jsonl\t3\t2026-12-10T07:00:00.000Z\tBash\thook\tBlocked: stage explicit paths.\t{\"command\": \"git add -A\"}\n",
+    )));
+    run(&["denied", "add", "--by", "hook", "--by", "user", "-oj"])
+        .code(0)
+        .stdout(predicates::str::contains(
+            r#""input":{"command":"git add -A"}"#,
+        ))
+        .stdout(predicates::str::contains("git push").not());
+    run(&["denied", "--by", "user"]).code(1).stdout("");
+    run(&["denied", "ssh"]).code(1);
+    run(&["denied", "--by", "users"]).code(2).stderr(diff(
+        "tx: argument --by: invalid choice: 'users', maybe you meant 'user'? (choose from 'classifier', 'no-verdict', 'safety-check', 'user', 'hook')\n",
+    ));
+    run(&["denied", "a", "b"]).code(2).stderr(diff(
+        "tx: denied takes one argument; quote a pattern that has spaces\n",
+    ));
+    run(&["heard", "x", "--by", "tool"])
+        .code(2)
+        .stderr(diff("tx: --by applies to stats and denied\n"));
+}
+
+#[test]
 fn argument_errors_exit_two_in_tx_format() {
     tx().args(["heard", "x", "--no-such-flag"])
         .assert()

@@ -7,6 +7,7 @@
 //! content block, each carrying the same `usage`, so token totals count each
 //! `message.id` once.
 
+pub mod denied;
 mod report;
 
 use std::collections::{HashMap, HashSet};
