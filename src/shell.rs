@@ -164,6 +164,7 @@ mod tests {
 
     #[rstest]
     #[case("Bash", Some(&BASH))]
+    #[case("Monitor", Some(&BASH))]
     #[case("PowerShell", Some(&POWERSHELL))]
     #[case("run_command", Some(&RUN_COMMAND))]
     #[case("exec_command", Some(&EXEC_COMMAND))]

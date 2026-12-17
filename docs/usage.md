@@ -12,7 +12,7 @@ tx SUBCOMMAND [REGEX | FILE:LINE | [FILE:]LO-HI | PATH... | GLOB...] [options]
 |---|---|
 | `heard REGEX` | what the user typed, and files they attached (`--no-attachments` drops those) |
 | `said REGEX` | the agent's text and thinking |
-| `ran REGEX` | shell commands: each agent's shell (`Bash`, `run_command`, `exec_command`) and MCP shell tools |
+| `ran REGEX` | shell commands: each agent's shells (`Bash`, `Monitor`, `run_command`, `exec_command`) and MCP shell tools |
 | `called REGEX` | any tool call, by its input; `--tool GLOB` matches the tool name |
 | `when REGEX` | a per-day histogram of `heard` hits |
 
