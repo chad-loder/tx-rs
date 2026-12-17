@@ -15,5 +15,5 @@ binaries for macOS, Linux and Windows on arm64 and x86_64, built by GitHub Actio
 signed build provenance. To check one:
 
 ```sh
-gh attestation verify tx-v0.3.0-aarch64-apple-darwin.tar.gz --repo chad-loder/tx-rs
+gh attestation verify tx-v0.4.0-aarch64-apple-darwin.tar.gz --repo chad-loder/tx-rs
 ```
