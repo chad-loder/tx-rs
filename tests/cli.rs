@@ -38,6 +38,34 @@ fn shown(path: &Path) -> String {
 }
 
 #[test]
+fn json_and_toon_keep_a_commands_newlines_and_tsv_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("p");
+    std::fs::create_dir(&proj).unwrap();
+    std::fs::write(
+        proj.join("s.jsonl"),
+        concat!(
+            r#"{"type":"assistant","timestamp":"2026-12-10T07:00:05.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cat > f <<'EOF'\n  a  b\nEOF"}}]}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let run = |format: &str| {
+        let out = tx()
+            .args(["ran", "EOF", format])
+            .arg("--root")
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let json: serde_json::Value = serde_json::from_str(run("-oj").trim()).unwrap();
+    assert_eq!(json["text"], "cat > f <<'EOF'\n  a  b\nEOF");
+    assert!(run("-on").contains(r"cat > f <<'EOF'\n  a  b\nEOF"));
+    assert!(run("--tsv").ends_with("\tcat > f <<'EOF' a b EOF\n"));
+}
+
+#[test]
 fn an_untimed_record_takes_the_latest_time_above_it() {
     let dir = tempfile::tempdir().unwrap();
     let proj = dir.path().join("p");

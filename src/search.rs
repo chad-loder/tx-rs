@@ -396,7 +396,10 @@ impl Scan<'_> {
             }
             Mode::Verb(v) => {
                 for hit in v.hits(rec, self.query) {
-                    let text = cut(&hit.text, self.width);
+                    let text = match self.format {
+                        Format::Json | Format::Toon => hit.text,
+                        Format::Tsv | Format::Plain => cut(&hit.text, self.width),
+                    };
                     let text = if hit.label.is_empty() {
                         text
                     } else {

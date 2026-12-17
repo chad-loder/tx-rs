@@ -89,7 +89,8 @@ Windows: `--cwd 'C:\work\*'`.
 | `-T` | times to the second |
 | `-W N` | text width |
 
-Machine formats are uncapped, in UTC, and keep newlines. A tool result over
+Machine formats are uncapped and in UTC. JSON and TOON keep newlines; TSV
+puts each row on one line. A tool result over
 2000 characters keeps its error lines, head and tail, with the omitted range
 marked; `tx cite` prints it whole.
 
