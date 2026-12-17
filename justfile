@@ -63,8 +63,9 @@ install:
 
 # --- Dev ---
 
-[doc('Install pinned tools and fetch crates')]
+[doc('Turn on the pre-push check, install pinned tools and fetch crates')]
 [group('dev')]
 setup:
+    git config core.hooksPath .githooks
     mise install
     cargo fetch --locked

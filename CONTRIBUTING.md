@@ -4,7 +4,7 @@
 
 ```sh
 mise install   # pinned rust, just, nextest, deny, llvm-cov, typos
-just setup     # crate downloads
+just setup     # crate downloads, and `just check` before each `git push`
 just install   # build and install `tx` from this checkout
 ```
 
