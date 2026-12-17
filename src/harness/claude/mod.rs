@@ -73,7 +73,13 @@ pub static HARNESS: Harness = Harness {
         }),
     },
     tools: Tools {
-        shells: &[("Bash", &BASH), ("PowerShell", &POWERSHELL)],
+        shells: &[
+            ("Bash", &BASH),
+            // Runs its command in Bash and returns at once, so its result
+            // holds no status and none of the output.
+            ("Monitor", &BASH),
+            ("PowerShell", &POWERSHELL),
+        ],
         readers: &["Read"],
         read,
     },

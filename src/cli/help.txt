@@ -6,8 +6,8 @@ SELECT what to search
   heard     what the user told the agent: the user's prose and attached
             files; --no-attachments leaves the files out
   said      what the agent said: its text and thinking
-  ran       shell command text: each agent's shell (Bash, run_command,
-            exec_command) and MCP shell tools
+  ran       shell command text: each agent's shells (Bash, Monitor,
+            run_command, exec_command) and MCP shell tools
   called    any tool call, by its input; --tool matches the tool's name
   when      date histogram
 
