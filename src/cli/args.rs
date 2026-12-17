@@ -8,11 +8,12 @@
 
 use crate::cli::close::closest;
 use crate::encode::quote;
+use crate::tools::denied::KINDS;
 
 /// The subcommands, in the order an error lists them.
 pub const SUBCOMMANDS: &[&str] = &[
-    "called", "cite", "errors", "files", "heard", "ran", "reads", "records", "said", "span",
-    "stats", "when",
+    "called", "cite", "denied", "errors", "files", "heard", "ran", "reads", "records", "said",
+    "span", "stats", "when",
 ];
 
 /// The search verbs, each of which has `--VERB` and `--exclude-VERB` options.
@@ -65,8 +66,8 @@ pub struct Args {
     pub exclude_tool: Vec<String>,
     /// `--exclude-path`.
     pub exclude_path: Vec<String>,
-    /// `--by`.
-    pub by: String,
+    /// `--by`, each value checked against the subcommand's choices.
+    pub by: Vec<String>,
     /// `-W/--width`.
     pub width: i64,
     /// `-j/--jobs`.
@@ -194,7 +195,8 @@ static OPTIONS: &[Opt] = &[
     opt(&["--tool"], Takes::Str, Dest::Tool),
     opt(&["--exclude-tool"], Takes::Str, Dest::ExcludeTool),
     opt(&["--exclude-path"], Takes::Str, Dest::ExcludePath),
-    opt(&["--by"], Takes::Choice(BY), Dest::By),
+    // Its choices depend on the subcommand, so `parse` checks them.
+    opt(&["--by"], Takes::Str, Dest::By),
     opt(&["-W", "--width"], Takes::Int, Dest::Width),
     opt(&["-j", "--jobs"], Takes::Int, Dest::Jobs),
     opt(&["--harness"], Takes::Str, Dest::Harness),
@@ -332,6 +334,10 @@ pub fn parse(argv: &[String], defaults: Defaults) -> Result<Args, String> {
         }
         Some(sub) => a.sub = sub,
     }
+    let by = if a.sub == "denied" { KINDS } else { BY };
+    if let Some(v) = a.by.iter().find(|v| !by.contains(&v.as_str())) {
+        return Err(invalid_choice("--by", v, by));
+    }
     a.pos = positionals.collect();
     if !unknown.is_empty() {
         return Err(format!("unrecognized arguments: {}", unknown.join(" ")));
@@ -364,7 +370,7 @@ impl Args {
             tool: Vec::new(),
             exclude_tool: Vec::new(),
             exclude_path: Vec::new(),
-            by: "transcript".into(),
+            by: Vec::new(),
             width: defaults.width,
             jobs: defaults.jobs,
             harness: Vec::new(),
@@ -467,7 +473,7 @@ fn apply(a: &mut Args, o: &Opt, value: Option<String>) -> Result<(), String> {
         Dest::Tool => a.tool.push(v),
         Dest::ExcludeTool => a.exclude_tool.push(v),
         Dest::ExcludePath => a.exclude_path.push(v),
-        Dest::By => a.by = v,
+        Dest::By => a.by.push(v),
         Dest::Width => a.width = int(o, &v)?,
         Dest::Jobs => a.jobs = int(o, &v)?,
         Dest::Harness => a.harness.push(v),
@@ -521,7 +527,7 @@ mod tests {
     #[case::none("", "the following arguments are required: SUBCOMMAND")]
     #[case::typo(
         "herd x",
-        "argument SUBCOMMAND: invalid choice: 'herd', maybe you meant 'heard'? (choose from 'called', 'cite', 'errors', 'files', 'heard', 'ran', 'reads', 'records', 'said', 'span', 'stats', 'when')"
+        "argument SUBCOMMAND: invalid choice: 'herd', maybe you meant 'heard'? (choose from 'called', 'cite', 'denied', 'errors', 'files', 'heard', 'ran', 'reads', 'records', 'said', 'span', 'stats', 'when')"
     )]
     #[case::unknown("heard x --foo", "unrecognized arguments: --foo")]
     #[case::no_abbrev("heard x --ra y", "unrecognized arguments: --ra")]
@@ -549,9 +555,17 @@ mod tests {
         "stats --by tol",
         "argument --by: invalid choice: 'tol', maybe you meant 'tool'? (choose from 'transcript', 'tool', 'file')"
     )]
+    #[case::bad_denied_by(
+        "denied --by users",
+        "argument --by: invalid choice: 'users', maybe you meant 'user'? (choose from 'classifier', 'no-verdict', 'safety-check', 'user', 'hook')"
+    )]
+    #[case::stats_by_is_not_denied_by(
+        "stats --by user",
+        "argument --by: invalid choice: 'user' (choose from 'transcript', 'tool', 'file')"
+    )]
     #[case::choice_before_unknown(
         "zz --foo",
-        "argument SUBCOMMAND: invalid choice: 'zz' (choose from 'called', 'cite', 'errors', 'files', 'heard', 'ran', 'reads', 'records', 'said', 'span', 'stats', 'when')"
+        "argument SUBCOMMAND: invalid choice: 'zz' (choose from 'called', 'cite', 'denied', 'errors', 'files', 'heard', 'ran', 'reads', 'records', 'said', 'span', 'stats', 'when')"
     )]
     fn errors_keep_their_wording(#[case] line: &str, #[case] want: &str) {
         assert_eq!(args(line).unwrap_err(), want);
@@ -585,6 +599,8 @@ mod tests {
         assert_eq!(a.tool, ["Bash", "Read"]);
         assert_eq!(a.more[3], ["a"]);
         assert_eq!(a.fewer[3], ["b"]);
+        let a = args("denied --by user --by hook").unwrap();
+        assert_eq!(a.by, ["user", "hook"]);
     }
 
     #[test]

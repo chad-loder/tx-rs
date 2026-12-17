@@ -69,12 +69,14 @@ mod tests {
     use super::*;
 
     const SUBCOMMANDS: &[&str] = &[
-        "called", "cite", "errors", "files", "heard", "ran", "reads", "records", "said", "span",
-        "stats", "when",
+        "called", "cite", "denied", "errors", "files", "heard", "ran", "reads", "records", "said",
+        "span", "stats", "when",
     ];
 
     #[rstest]
     #[case::typo("herd", SUBCOMMANDS, Some("heard"))]
+    #[case::verb("deny", SUBCOMMANDS, Some("denied"))]
+    #[case::kind("hooks", &["classifier", "no-verdict", "safety-check", "user", "hook"], Some("hook"))]
     #[case::none_close("zz", SUBCOMMANDS, None)]
     #[case::by("tol", &["transcript", "tool", "file"], Some("tool"))]
     #[case::output("t", &["plain", "tsv", "json", "toon"], None)]

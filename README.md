@@ -75,6 +75,7 @@ rest. Cite what you find as `<transcript>:<line>`; don't paraphrase from memory.
 | `cite FILE:LINE` | one record in full |
 | `span [FILE:]LO-HI` | a stretch of conversation, in order |
 | `stats`, `reads`, `errors` | what the tools did: calls and tokens, files read, failures |
+| `denied [REGEX]` | calls the harness refused before they ran, and who refused |
 
 Narrow any of them with `--this-session`, `-s ID`, `--cwd DIR`, `--since 2d`
 or `--tool GLOB`. `tx -h` lists every option; so does
@@ -117,6 +118,7 @@ See what the tools did:
 ```sh
 tx errors --since 1h                            # what just failed
 tx errors --tool Bash --subagents --since 1d    # failed commands, agents' included
+tx denied --by classifier --since 1w            # what auto mode refused, and why
 tx called '(?i)handover' --tool Write --since 3h   # files written, by what went in them
 tx reads '**/.env*' --since 1w                  # env files read this week
 ```

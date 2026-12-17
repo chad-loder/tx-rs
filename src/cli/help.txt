@@ -28,6 +28,9 @@ COUNT what the tools did
   reads [GLOB ...]    files read, with line ranges, by Read, read_file, MCP reads or
                       shell cat/head/sed/grep/Get-Content. --exclude-path GLOB
   errors              failed tool calls: input and the line naming the error
+  denied [REGEX]      calls the harness refused before they ran, by input:
+                      who refused and why. --by KIND keeps classifier,
+                      no-verdict, safety-check, user or hook
 
 NARROW  Options repeat to add values; each --exclude-X removes what it matches.
   --this-session  this conversation    -s STR  session id or folder contains STR
@@ -96,6 +99,7 @@ RECIPES  what the tools did
   tx errors --since 1h                      what just failed
   tx errors --tool Bash --subagents --since 1d
                                             failed commands, agents' included
+  tx denied --by classifier --since 1w      what auto mode refused, and why
   tx called '(?i)handover' --tool Write --since 3h
                                             files written, by what went in them
   tx reads '**/.env*' --since 1w            env files read this week

@@ -38,6 +38,20 @@ call.
 | `stats [PATH ...]` | per transcript: calls by tool, errors, wall time, tokens, files read; `--by tool\|file` |
 | `reads [GLOB ...]` | files read and their line ranges, by `Read`, `read_file`, MCP reads, or `cat`/`head`/`sed -n`/`grep`, or `Get-Content`/`Select-String` |
 | `errors` | failed tool calls, with the input and the line naming the error |
+| `denied [REGEX]` | tool calls the harness refused before they ran, by their input, each with who refused (`by`) and why (`reason`); `--by KIND` keeps one kind |
+
+The kinds of refusal `denied` knows:
+
+| `--by` | refused by | `reason` |
+|---|---|---|
+| `classifier` | Claude Code's auto mode classifier, or Codex's automatic approval review | the classifier's reason, e.g. `[Git Destructive]` |
+| `no-verdict` | Claude Code's auto mode, when its classifier gave no verdict | the refusal's first line |
+| `safety-check` | a built-in Claude Code safety check | the refusal's first line |
+| `user` | the user, at the permission prompt | what the user said, else the refusal's first line |
+| `hook` | a `PreToolUse` hook | the hook's message |
+
+A tool's own failure, such as an exit status or an MCP server's error, is not
+a refusal. Antigravity records no refusal `denied` can tell apart.
 
 ## Narrow
 
@@ -51,6 +65,7 @@ Filter options repeat to add values; each has an `--exclude-` twin.
 | `--cwd GLOB` | conversations started in or below a directory; `'DIR/**'` for only below. A trailing `/` makes no difference |
 | `--since`, `--until WHEN` | `2026-09-17`, `'2026-09-17 04:18'` (local time), or a duration back from now: `90s`, `1h30m`, `2d`; `--until +15m` counts from `--since` |
 | `--tool GLOB` | tool name, e.g. `Bash`, `'mcp__*'`; `Bash` also names `PowerShell` and the other agents' shells, and `Read` their file readers |
+| `--by KIND` | for `denied`, who refused: `classifier`, `no-verdict`, `safety-check`, `user`, `hook`; for `stats`, how to group: `transcript`, `tool`, `file` |
 | `--VERB REGEX` | another pattern for that verb, ORed with the first; `--exclude-VERB` drops matches |
 | `-w` | whole words |
 | `-A`, `-B`, `-C N` | context, counted in turns |

@@ -27,7 +27,7 @@ use crate::toon;
 use crate::verbs::{self, Query, Verb};
 
 /// Subcommands that total tool use rather than search text.
-const TOOLING: &[&str] = &["stats", "reads", "errors"];
+const TOOLING: &[&str] = &["stats", "reads", "errors", "denied"];
 
 /// The world a run reads: environment, clock and zone.
 pub struct World<'a, E: Env> {
@@ -71,8 +71,8 @@ pub fn main<E: Env>(
     if a.after < 0 || a.before < 0 {
         return usage("-A/-B/-C take a non-negative count");
     }
-    if a.by != "transcript" && sub != "stats" {
-        return usage("--by applies to stats");
+    if a.by.iter().any(|b| b != "transcript") && !matches!(sub, "stats" | "denied") {
+        return usage("--by applies to stats and denied");
     }
     let verb_name = if sub == "when" { "heard" } else { sub };
     for (i, v) in VERBS.iter().enumerate() {
@@ -136,7 +136,7 @@ pub fn main<E: Env>(
             }
             Ok(u8::from(found.is_empty()))
         }
-        "stats" | "reads" | "errors" => tooling(&ctx, filters.tools.as_ref(), out, err),
+        "stats" | "reads" | "errors" | "denied" => tooling(&ctx, filters.tools.as_ref(), out, err),
         "cite" if !a.pos.is_empty() => ctx.cite_all(input, out, err),
         "records" => {
             if a.pos.len() > 2 {
@@ -255,7 +255,9 @@ fn build_filters(a: &mut Args, env: &impl Env) -> Result<Filters> {
     let sub = a.sub.as_str();
     let takes_tool = TOOLING.contains(&sub) || matches!(sub, "ran" | "called" | "span");
     if (!a.tool.is_empty() || !a.exclude_tool.is_empty()) && !takes_tool {
-        return usage("--tool/--exclude-tool apply to called, ran, span, stats, reads and errors");
+        return usage(
+            "--tool/--exclude-tool apply to called, ran, span, stats, reads, errors and denied",
+        );
     }
     if !a.exclude_path.is_empty() && sub != "reads" {
         return usage("--exclude-path applies to reads");
@@ -707,8 +709,8 @@ fn sorted_rows(hits: Vec<Found>) -> Vec<Line> {
     rows.into_iter().map(Line::Row).collect()
 }
 
-/// `stats`, `reads` or `errors`: every selected transcript's tool calls,
-/// reported.
+/// `stats`, `reads`, `errors` or `denied`: every selected transcript's tool
+/// calls, reported.
 fn tooling<E: Env>(
     ctx: &Ctx<'_, E>,
     keep: Option<&verbs::NameFilter>,
@@ -720,6 +722,18 @@ fn tooling<E: Env>(
     if sub == "errors" && !a.pos.is_empty() {
         return usage("errors takes no argument; narrow it with --tool, --since or -s");
     }
+    if sub == "denied" && a.pos.len() > 1 {
+        return usage("denied takes one argument; quote a pattern that has spaces");
+    }
+    let input = Patterns {
+        includes: a
+            .pos
+            .iter()
+            .filter(|p| sub == "denied" && !p.is_empty())
+            .map(|p| pattern::compile(p, a.word))
+            .collect::<Result<_>>()?,
+        excludes: Vec::new(),
+    };
     let mut files = ctx.discover()?;
     if files.is_empty() {
         let msg = search::no_transcripts(ctx.roots, ctx.session);
@@ -748,8 +762,9 @@ fn tooling<E: Env>(
         labels: &search::labels(&files),
     };
     match sub {
-        "stats" => report.stats(ts, &a.by, out),
+        "stats" => report.stats(ts, a.by.last().map_or("transcript", String::as_str), out),
         "reads" => report.reads(ts, &a.pos, &a.exclude_path, out, err),
+        "denied" => report.denied(&ts, &input, &a.by, out, err),
         _ => report.errors(&ts, out, err),
     }
 }
