@@ -13,6 +13,9 @@ pub const KINDS: &[&str] = &["classifier", "no-verdict", "safety-check", "user",
 pub struct Refusal {
     /// One of [`KINDS`].
     pub by: &'static str,
+    /// The hook that refused, as the harness names it: its command, or a
+    /// label such as `command hook 1`; "" when the refusal names none.
+    pub hook: String,
     /// The classifier's reason, what the user said, the hook's message, or
     /// the refusal's first line.
     pub reason: String,
@@ -69,9 +72,9 @@ fn untimed(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-/// The message of a Claude Code `PreToolUse` hook error, after the tool's
-/// name and the bracketed hook command.
-fn hook_message(text: &str) -> Option<&str> {
+/// The hook, in brackets after the tool's name, and its message in a Claude
+/// Code `PreToolUse` hook error; the hook is "" when the error names none.
+fn hook_error(text: &str) -> Option<(&str, &str)> {
     let (tool, said) = text.strip_prefix(HOOK)?.split_once(HOOK_ERROR)?;
     if tool.is_empty() || tool.contains(char::is_whitespace) {
         return None;
@@ -79,7 +82,7 @@ fn hook_message(text: &str) -> Option<&str> {
     Some(
         said.strip_prefix('[')
             .and_then(|rest| rest.split_once("]: "))
-            .map_or(said, |(_, message)| message),
+            .unwrap_or(("", said)),
     )
 }
 
@@ -89,6 +92,7 @@ pub fn refusal(text: &str) -> Option<Refusal> {
     let found = |by, reason: &str| {
         Some(Refusal {
             by,
+            hook: String::new(),
             reason: reason.trim().to_owned(),
         })
     };
@@ -108,8 +112,11 @@ pub fn refusal(text: &str) -> Option<Refusal> {
         let said = text.split_once(USER_SAID).map(|(_, said)| said);
         return found("user", said.unwrap_or_else(|| first_line(text)));
     }
-    if let Some(message) = hook_message(text) {
-        return found("hook", message);
+    if let Some((hook, message)) = hook_error(text) {
+        return found("hook", message).map(|r| Refusal {
+            hook: hook.to_owned(),
+            ..r
+        });
     }
     let text = untimed(text);
     CODEX.iter().find_map(|&(opening, by)| {
@@ -200,6 +207,23 @@ mod tests {
     fn a_refusal_names_who_and_why(#[case] text: &str, #[case] by: &str, #[case] reason: &str) {
         let got = refusal(text).unwrap();
         assert_eq!((got.by, got.reason.as_str()), (by, reason));
+    }
+
+    #[rstest]
+    #[case::command(
+        "PreToolUse:Bash hook error: [~/bin/guard]: no\nnot here",
+        "~/bin/guard",
+        "no\nnot here"
+    )]
+    #[case::json("PreToolUse:Bash hook error: no\nnot here", "", "no\nnot here")]
+    #[case::no_hook("patch rejected by user", "", "patch rejected by user")]
+    fn a_refusal_names_the_hook_and_keeps_its_lines(
+        #[case] text: &str,
+        #[case] hook: &str,
+        #[case] reason: &str,
+    ) {
+        let got = refusal(text).unwrap();
+        assert_eq!((got.hook.as_str(), got.reason.as_str()), (hook, reason));
     }
 
     #[rstest]

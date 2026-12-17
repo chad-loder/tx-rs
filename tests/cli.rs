@@ -126,7 +126,7 @@ fn denied_pairs_each_refused_call_with_who_refused_it() {
         call("t2", "git add -A"),
         result(
             "t2",
-            "PreToolUse:Bash hook error: [command hook 1]: Blocked: stage explicit paths.\n",
+            "PreToolUse:Bash hook error: [command hook 1]: Blocked:\n  stage explicit paths.\n",
         ),
         call("t3", "ssh host"),
         result("t3", "Exit code 255\nPermission denied (publickey)."),
@@ -138,15 +138,20 @@ fn denied_pairs_each_refused_call_with_who_refused_it() {
         cmd.assert()
     };
     run(&["denied", "--tsv"]).code(0).stdout(diff(concat!(
-        "s.jsonl\t1\t2026-12-10T07:00:00.000Z\tBash\tclassifier\t[Git Destructive]\t{\"command\": \"git push --force\"}\n",
-        "s.jsonl\t3\t2026-12-10T07:00:00.000Z\tBash\thook\tBlocked: stage explicit paths.\t{\"command\": \"git add -A\"}\n",
+        "s.jsonl\t1\t2026-12-10T07:00:00.000Z\tBash\tclassifier\t\t[Git Destructive]\t{\"command\": \"git push --force\"}\n",
+        "s.jsonl\t3\t2026-12-10T07:00:00.000Z\tBash\thook\tcommand hook 1\tBlocked: stage explicit paths.\t{\"command\": \"git add -A\"}\n",
     )));
     run(&["denied", "add", "--by", "hook", "--by", "user", "-oj"])
         .code(0)
         .stdout(predicates::str::contains(
-            r#""input":{"command":"git add -A"}"#,
+            r#""by":"hook","hook":"command hook 1","reason":"Blocked:\n  stage explicit paths.","input":{"command":"git add -A"}"#,
         ))
         .stdout(predicates::str::contains("git push").not());
+    run(&["denied", "--by", "hook", "-on"])
+        .code(0)
+        .stdout(predicates::str::contains(
+            r"Blocked:\n  stage explicit paths.",
+        ));
     run(&["denied", "--by", "user"]).code(1).stdout("");
     run(&["denied", "ssh"]).code(1);
     run(&["denied", "--by", "users"]).code(2).stderr(diff(

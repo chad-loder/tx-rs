@@ -111,6 +111,7 @@ pub static DENIED: Schema = Schema {
         "time",
         "tool",
         "by",
+        "hook",
         "reason",
         "input",
     ],
@@ -282,9 +283,9 @@ fn plain_denied(r: &Row) -> String {
         r.line,
         r.get(0),
         r.get(1),
-        r.get(4),
+        r.get(5),
         r.get(2),
-        r.get(3)
+        r.get(4)
     )
 }
 
@@ -624,6 +625,7 @@ mod tests {
                 "2026-10-01".into(),
                 "Bash".into(),
                 "classifier".into(),
+                String::new(),
                 "[Git Destructive]".into(),
                 "git push -f".into(),
             ],
