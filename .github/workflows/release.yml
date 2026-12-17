@@ -109,6 +109,9 @@ jobs:
         if: matrix.target != 'x86_64-apple-darwin' && matrix.target != 'aarch64-pc-windows-msvc'
         run: |
           [[ "$(target/"$TARGET"/release/tx -h)" == "usage: tx"* ]]
+          read -r version commit < <(target/"$TARGET"/release/tx --version)
+          echo "$version $commit"
+          [[ -n "$version" && "$commit" == "$(git rev-parse HEAD)" ]]
       - uses: actions/upload-artifact@v7.0.1
         with:
           name: bin-${{ matrix.target }}

@@ -83,6 +83,11 @@ where
             let _ = std::io::stdout().write_all(cli::HELP.as_bytes());
             return ExitCode::SUCCESS;
         }
+        Ok(a) if a.version => {
+            let line = concat!(env!("CARGO_PKG_VERSION"), " ", env!("TX_COMMIT"), "\n");
+            let _ = std::io::stdout().write_all(line.as_bytes());
+            return ExitCode::SUCCESS;
+        }
         Ok(a) => a,
         Err(msg) => return fail(&msg),
     };

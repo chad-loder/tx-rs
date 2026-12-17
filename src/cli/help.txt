@@ -65,6 +65,8 @@ OUTPUT  default: columns `LINE TIME ROLE TEXT`, grouped by transcript.
         like grep -n, with `… lines A-B omitted`; `tx cite` prints it whole.
   -n N       row cap, default 40, cut from the middle; -n 0 for all
   -T         seconds in times          -W N   text width
+  --version  one line, `VERSION COMMIT`: the commit's 40 hex digits, then
+             `-dirty` if built from changed sources; or `unknown`
 
 RECIPES  reorient: what was this directory's recent work?
   tx files --cwd . --since 1w               sessions started here this week
