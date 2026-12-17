@@ -1,21 +1,42 @@
 #!/bin/sh
 # Runs `just check` before a push. `just setup` turns this on; `git push
 # --no-verify` skips it. A push that only deletes branches runs nothing.
+#
+# The check reads the files on disk, so a push of any commit but the one
+# checked out, or with tracked files changed since, is refused. Untracked
+# files are not looked for: one that the commit needs is missing only in CI.
 set -eu
+
+refuse() {
+    printf 'pre-push: %s\n' "$1" >&2
+    exit 1
+}
 
 # git gives one line per ref: LOCAL_REF LOCAL_ID REMOTE_REF REMOTE_ID, with a
 # local ID of all zeros for a deletion.
+head=$(git rev-parse HEAD)
 commits=0
-while read -r _ id _ _; do
+while read -r ref id _ _; do
     case $id in
-        *[!0]*) commits=1 ;;
+        *[!0]*) ;;
+        *) continue ;;
     esac
+    commits=1
+    commit=$(git rev-parse "$id^{commit}")
+    [ "$commit" = "$head" ] ||
+        refuse "$ref is not the commit checked out, so this would check other code. Check it out first."
 done
 [ "$commits" = 1 ] || exit 0
 
+changed=$(git status --porcelain --untracked-files=no)
+[ -z "$changed" ] ||
+    refuse 'files differ from the commit being pushed, so this would check other code. Commit them first.'
+
 # git sets GIT_DIR and others for a hook. A test that runs git in a directory
-# of its own would act on this repository.
-for name in $(git rev-parse --local-env-vars); do
+# of its own would act on this repository. In the `for` line itself, a failure
+# of git would go unnoticed.
+names=$(git rev-parse --local-env-vars)
+for name in $names; do
     unset "$name"
 done
 
