@@ -444,17 +444,23 @@ impl<E: Env> Report<'_, E> {
                 if !keep.keeps(&vals.join("\n")) {
                     continue;
                 }
-                lines.push(Line::Row(Row::new(
+                let mut row = Row::new(
                     label,
                     c.line,
                     vec![
                         self.time(&c.time),
                         c.tool.clone(),
                         r.by.to_owned(),
+                        r.hook,
                         cut(&r.reason, self.cut),
                         cut(&self.input(c), self.cut),
                     ],
-                )));
+                );
+                // `Row::new` flattens every field but the last.
+                if matches!(self.format, Format::Json | Format::Toon) {
+                    row.rest[4] = r.reason;
+                }
+                lines.push(Line::Row(row));
             }
         }
         self.emit(

@@ -50,6 +50,10 @@ The kinds of refusal `denied` knows:
 | `user` | the user, at the permission prompt | what the user said, else the refusal's first line |
 | `hook` | a `PreToolUse` hook | the hook's message |
 
+Machine formats also give `hook`: the hook that refused, as Claude Code names
+it, either its command or a label such as `command hook 1`. It is empty when
+the transcript names none, as when the hook answered in JSON.
+
 A tool's own failure, such as an exit status or an MCP server's error, is not
 a refusal. Antigravity records no refusal `denied` can tell apart.
 
