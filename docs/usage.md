@@ -38,7 +38,7 @@ call.
 | `stats [PATH ...]` | per transcript: calls by tool, errors, wall time, tokens, files read; `--by tool\|file` |
 | `reads [GLOB ...]` | files read and their line ranges, by `Read`, `read_file`, MCP reads, or `cat`/`head`/`sed -n`/`grep`, or `Get-Content`/`Select-String` |
 | `errors` | failed tool calls, with the input and the line naming the error |
-| `denied [REGEX]` | tool calls the harness refused before they ran, by their input, each with who refused (`by`) and why (`reason`); `--by KIND` keeps one kind |
+| `denied [REGEX]` | tool calls that were blocked before running, by their input, each with who blocked it (`by`) and why (`reason`); `--by KIND` keeps one kind |
 
 The kinds of refusal `denied` knows:
 
