@@ -75,7 +75,7 @@ rest. Cite what you find as `<transcript>:<line>`; don't paraphrase from memory.
 | `cite FILE:LINE` | one record in full |
 | `span [FILE:]LO-HI` | a stretch of conversation, in order |
 | `stats`, `reads`, `errors` | what the tools did: calls and tokens, files read, failures |
-| `denied [REGEX]` | calls the harness refused before they ran, and who refused |
+| `denied [REGEX]` | tool calls that were blocked before running, and by whom |
 
 Narrow any of them with `--this-session`, `-s ID`, `--cwd DIR`, `--since 2d`
 or `--tool GLOB`. `tx -h` lists every option; so does

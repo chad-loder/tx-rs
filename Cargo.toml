@@ -9,7 +9,7 @@ repository = "https://github.com/chad-loder/tx-rs"
 readme = "README.md"
 keywords = ["claude-code", "transcripts", "jsonl", "search", "cli"]
 categories = ["command-line-utilities"]
-include = ["/src", "/README.md", "/LICENSE"]
+include = ["/src", "/build.rs", "/README.md", "/LICENSE"]
 
 [lib]
 name = "tx"

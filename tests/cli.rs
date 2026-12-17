@@ -166,6 +166,17 @@ fn denied_pairs_each_refused_call_with_who_refused_it() {
 }
 
 #[test]
+fn version_is_one_line_of_two_fields() {
+    let version = env!("CARGO_PKG_VERSION").replace('.', r"\.");
+    let line = format!(r"\A{version} ([0-9a-f]{{40}}(-dirty)?|unknown)\n\z");
+    tx().arg("--version")
+        .assert()
+        .success()
+        .stdout(predicates::str::is_match(line).unwrap())
+        .stderr("");
+}
+
+#[test]
 fn argument_errors_exit_two_in_tx_format() {
     tx().args(["heard", "x", "--no-such-flag"])
         .assert()

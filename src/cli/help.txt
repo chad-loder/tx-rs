@@ -28,8 +28,8 @@ COUNT what the tools did
   reads [GLOB ...]    files read, with line ranges, by Read, read_file, MCP reads or
                       shell cat/head/sed/grep/Get-Content. --exclude-path GLOB
   errors              failed tool calls: input and the line naming the error
-  denied [REGEX]      calls the harness refused before they ran, by input:
-                      who refused and why. --by KIND keeps classifier,
+  denied [REGEX]      tool calls that were blocked before running, by input:
+                      who blocked each and why. --by KIND keeps classifier,
                       no-verdict, safety-check, user or hook
 
 NARROW  Options repeat to add values; each --exclude-X removes what it matches.
@@ -65,6 +65,8 @@ OUTPUT  default: columns `LINE TIME ROLE TEXT`, grouped by transcript.
         like grep -n, with `… lines A-B omitted`; `tx cite` prints it whole.
   -n N       row cap, default 40, cut from the middle; -n 0 for all
   -T         seconds in times          -W N   text width
+  --version  one line, `VERSION COMMIT`: the commit's 40 hex digits, then
+             `-dirty` if built from changed sources; or `unknown`
 
 RECIPES  reorient: what was this directory's recent work?
   tx files --cwd . --since 1w               sessions started here this week

@@ -118,6 +118,8 @@ pub struct Args {
     pub context: Option<i64>,
     /// `-h/--help`.
     pub help: bool,
+    /// `--version`.
+    pub version: bool,
 }
 
 /// Values an option falls back to: `TX_WIDTH`, `TX_JOBS`, `TX_LIMIT` and
@@ -176,6 +178,7 @@ enum Dest {
     Before,
     Context,
     Help,
+    Version,
 }
 
 struct Opt {
@@ -192,6 +195,7 @@ const fn opt(names: &'static [&'static str], takes: Takes, dest: Dest) -> Opt {
 /// print them.
 static OPTIONS: &[Opt] = &[
     opt(&["-h", "--help"], Takes::Flag, Dest::Help),
+    opt(&["--version"], Takes::Flag, Dest::Version),
     opt(&["--tool"], Takes::Str, Dest::Tool),
     opt(&["--exclude-tool"], Takes::Str, Dest::ExcludeTool),
     opt(&["--exclude-path"], Takes::Str, Dest::ExcludePath),
@@ -323,7 +327,7 @@ pub fn parse(argv: &[String], defaults: Defaults) -> Result<Args, String> {
             apply(&mut a, o, value)?;
         }
     }
-    if a.help {
+    if a.help || a.version {
         return Ok(a);
     }
     let mut positionals = positionals.into_iter();
@@ -396,6 +400,7 @@ impl Args {
             before: 0,
             context: None,
             help: false,
+            version: false,
         }
     }
 }
@@ -470,6 +475,7 @@ fn apply(a: &mut Args, o: &Opt, value: Option<String>) -> Result<(), String> {
     }
     match o.dest {
         Dest::Help => a.help = true,
+        Dest::Version => a.version = true,
         Dest::Tool => a.tool.push(v),
         Dest::ExcludeTool => a.exclude_tool.push(v),
         Dest::ExcludePath => a.exclude_path.push(v),
